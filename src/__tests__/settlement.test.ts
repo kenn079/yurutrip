@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ExpenseRecord, TripMember } from '../types/trip';
-import { calculateSettlement, calculateTripTotals } from '../utils/settlement';
+import { calculateSettlement, calculateTripTotals, toTWD } from '../utils/settlement';
 
 const members: TripMember[] = [
   { id: 'a', name: '凜', color: '#3B82F6' },
@@ -125,5 +125,49 @@ describe('settlement utils', () => {
     const result = calculateSettlement(expenses, members.slice(0, 2), 0.22);
     expect(result.transfers).toHaveLength(0);
     expect(result.memberSummaries.every((s) => s.netTWD === 0)).toBe(true);
+  });
+
+  it('guards against invalid exchange rates, duplicate participants, and negative/NaN customSplits', () => {
+    expect(toTWD(1000, 'JPY', 0)).toBe(0);
+    expect(toTWD(1000, 'JPY', -0.2)).toBe(0);
+    expect(toTWD(1000, 'JPY', Number.NaN)).toBe(0);
+    expect(toTWD(500, 'TWD', 0)).toBe(500);
+
+    // When tripCurrency changed to USD, a leftover JPY expense falls back to JPY defaultRate (0.22)
+    expect(toTWD(1000, 'JPY', 32, 'USD')).toBeCloseTo(220);
+
+    const expenses: ExpenseRecord[] = [
+      {
+        id: 'dup1',
+        date: '2026-01-21',
+        category: '食',
+        title: '重複參與者測試',
+        amount: 1000,
+        currency: 'TWD',
+        paidBy: 'a',
+        splitMode: 'equal',
+        participants: ['a', 'a', 'b'], // should dedupe to ['a', 'b'] -> 500 each
+        createdAt: 1,
+      },
+      {
+        id: 'badcustom',
+        date: '2026-01-21',
+        category: '樂',
+        title: '異常自訂分攤',
+        amount: 600,
+        currency: 'TWD',
+        paidBy: 'b',
+        splitMode: 'custom',
+        participants: ['a', 'b'],
+        customSplits: { a: 600, b: -100, c: Number.NaN },
+        createdAt: 2,
+      },
+    ];
+
+    const result = calculateSettlement(expenses, members.slice(0, 2), 1, 'TWD');
+    const netMap = Object.fromEntries(result.memberSummaries.map((s) => [s.memberId, s.netTWD]));
+    // a: paid 1000, share 500 + 600 = 1100 -> -100
+    // b: paid 600, share 500 -> +100
+    expect(netMap).toEqual({ a: -100, b: 100 });
   });
 });

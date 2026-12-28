@@ -1,4 +1,4 @@
-import { CurrencyCode, ExpenseRecord, TripMember } from '../types/trip';
+import { CURRENCY_MAP, CurrencyCode, ExpenseRecord, TripMember } from '../types/trip';
 
 export interface MemberSettlementSummary {
   memberId: string;
@@ -19,10 +19,20 @@ export interface SettlementResult {
   transfers: SettlementTransfer[];
 }
 
-export function toTWD(amount: number, currency: CurrencyCode, exchangeRate: number): number {
+export function toTWD(
+  amount: number,
+  currency: CurrencyCode,
+  exchangeRate: number,
+  tripCurrency?: CurrencyCode
+): number {
   if (!Number.isFinite(amount)) return 0;
   if (currency === 'TWD') return amount;
-  return amount * exchangeRate;
+  const effectiveRate =
+    tripCurrency && currency !== tripCurrency
+      ? CURRENCY_MAP[currency]?.defaultRate ?? exchangeRate
+      : exchangeRate;
+  if (!Number.isFinite(effectiveRate) || effectiveRate <= 0) return 0;
+  return amount * effectiveRate;
 }
 
 /**
@@ -31,14 +41,15 @@ export function toTWD(amount: number, currency: CurrencyCode, exchangeRate: numb
 export function calculateTripTotals(
   expenses: ExpenseRecord[],
   selectedDate: string,
-  exchangeRate: number
+  exchangeRate: number,
+  tripCurrency?: CurrencyCode
 ): { dailyTotalTWD: number; grandTotalTWD: number } {
   let dailySum = 0;
   let grandSum = 0;
 
   for (const exp of expenses) {
     if (exp.type === 'settlement') continue;
-    const val = toTWD(exp.amount, exp.currency, exchangeRate);
+    const val = toTWD(exp.amount, exp.currency, exchangeRate, tripCurrency);
     grandSum += val;
     if (exp.date === selectedDate) {
       dailySum += val;
@@ -57,7 +68,8 @@ export function calculateTripTotals(
 export function calculateSettlement(
   expenses: ExpenseRecord[],
   members: TripMember[],
-  exchangeRate: number
+  exchangeRate: number,
+  tripCurrency?: CurrencyCode
 ): SettlementResult {
   const map = new Map<
     string,
@@ -76,12 +88,12 @@ export function calculateSettlement(
   }
 
   for (const exp of expenses) {
-    const amountTWD = toTWD(exp.amount, exp.currency, exchangeRate);
+    const amountTWD = toTWD(exp.amount, exp.currency, exchangeRate, tripCurrency);
     if (amountTWD <= 0) continue;
 
     if (exp.type === 'settlement') {
       const fromId = exp.paidBy;
-      const toId = exp.participants[0];
+      const toId = exp.participants?.[0];
       if (!fromId || !toId || fromId === toId) continue;
       ensureMember(fromId).settledDelta += amountTWD;
       ensureMember(toId).settledDelta -= amountTWD;
@@ -94,16 +106,18 @@ export function calculateSettlement(
     }
 
     if (exp.splitMode === 'custom' && exp.customSplits) {
-      const entries = Object.entries(exp.customSplits).filter(([, val]) => val > 0);
+      const entries = Object.entries(exp.customSplits).filter(
+        ([, val]) => Number.isFinite(val) && val > 0
+      );
       if (entries.length > 0) {
         for (const [mid, val] of entries) {
-          ensureMember(mid).share += toTWD(val, exp.currency, exchangeRate);
+          ensureMember(mid).share += toTWD(val, exp.currency, exchangeRate, tripCurrency);
         }
       } else if (exp.paidBy) {
         ensureMember(exp.paidBy).share += amountTWD;
       }
     } else {
-      const validParticipants = exp.participants.filter(Boolean);
+      const validParticipants = Array.from(new Set((exp.participants || []).filter(Boolean)));
       const targets = validParticipants.length > 0 ? validParticipants : [exp.paidBy];
       const perPerson = amountTWD / targets.length;
       for (const mid of targets) {

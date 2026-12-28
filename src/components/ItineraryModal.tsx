@@ -36,7 +36,7 @@ export function ItineraryModal({ open, initialItem, onSave, onClose }: Itinerary
     if (!location.trim()) return;
     onSave({
       id: initialItem?.id,
-      time,
+      time: time || '10:00',
       category,
       location: location.trim(),
       note: note.trim(),

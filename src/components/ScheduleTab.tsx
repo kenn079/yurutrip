@@ -48,7 +48,11 @@ function SortableItineraryCard({ item, onEdit, onAskDelete }: SortableItineraryC
 
   const openGoogleMaps = (location: string) => {
     const query = encodeURIComponent(location);
-    window.open(`https://www.google.com/maps/search/?api=1&query=${query}`, '_blank');
+    window.open(
+      `https://www.google.com/maps/search/?api=1&query=${query}`,
+      '_blank',
+      'noopener,noreferrer'
+    );
   };
 
   return (

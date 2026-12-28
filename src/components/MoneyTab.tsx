@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   CurrencyCode,
@@ -39,6 +39,12 @@ export function MoneyTab({
   const [subTab, setSubTab] = useState<'records' | 'settlement'>('records');
   const [listFilter, setListFilter] = useState<'day' | 'all'>('day');
 
+  // 匯率輸入字串狀態（避免輸入小數時被立即轉回數字）
+  const [rateInput, setRateInput] = useState<string>(String(trip.exchangeRate));
+  const rateFocusedRef = useRef<boolean>(false);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const prevMemberIdsRef = useRef<string[]>(trip.members.map((m) => m.id));
+
   // 記帳表單狀態
   const [editingId, setEditingId] = useState<string | null>(null);
   const [category, setCategory] = useState<ExpenseCategory>('食');
@@ -50,36 +56,65 @@ export function MoneyTab({
   const [participants, setParticipants] = useState<string[]>(() => trip.members.map((m) => m.id));
   const [customSplits, setCustomSplits] = useState<Record<string, string>>({});
 
-  // 當切換行程或成員變動時，確保預設付款人/分攤人有效
+  useEffect(() => {
+    if (!rateFocusedRef.current) {
+      setRateInput(String(trip.exchangeRate));
+    }
+  }, [trip.exchangeRate, trip.id]);
+
+  // 當切換行程或主要幣別變動時，重設表單幣別與預設欄位
   useEffect(() => {
     setCurrency(trip.currency);
     setEditingId(null);
     setPaidBy(trip.members[0]?.id ?? '');
-    setParticipants(trip.members.map((m) => m.id));
+    const allIds = trip.members.map((m) => m.id);
+    setParticipants(allIds);
+    prevMemberIdsRef.current = allIds;
     setCustomSplits({});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trip.id, trip.currency]);
 
+  // 當成員 ID 清單改變（包含登入後 member_me -> u_<uid> 人數未變的情況）同步付款人與分攤人
+  const memberIdsKey = trip.members.map((m) => m.id).join(',');
   useEffect(() => {
-    const ids = new Set(trip.members.map((m) => m.id));
-    if (!ids.has(paidBy) && trip.members[0]) {
-      setPaidBy(trip.members[0].id);
+    const nextIds = trip.members.map((m) => m.id);
+    const prevIds = prevMemberIdsRef.current;
+    const ids = new Set(nextIds);
+    const removedIds = prevIds.filter((id) => !ids.has(id));
+    const addedIds = nextIds.filter((id) => !prevIds.includes(id));
+
+    // 若恰好一進一出（例如登入綁定帳號 member_me -> u_<uid>），建立替換對照表保留分攤選取狀態
+    const rebindMap = new Map<string, string>();
+    if (removedIds.length === addedIds.length && removedIds.length > 0) {
+      removedIds.forEach((oldId, idx) => {
+        rebindMap.set(oldId, addedIds[idx]);
+      });
     }
-    setParticipants((prev) => {
-      const valid = prev.filter((id) => ids.has(id));
-      return valid.length > 0 ? valid : trip.members.map((m) => m.id);
+
+    setPaidBy((prevPaid) => {
+      if (rebindMap.has(prevPaid)) return rebindMap.get(prevPaid)!;
+      if (!ids.has(prevPaid) && trip.members[0]) return trip.members[0].id;
+      return prevPaid;
     });
+
+    setParticipants((prev) => {
+      const mapped = prev.map((id) => rebindMap.get(id) ?? id);
+      const valid = Array.from(new Set(mapped.filter((id) => ids.has(id))));
+      return valid.length > 0 ? valid : nextIds;
+    });
+
+    prevMemberIdsRef.current = nextIds;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trip.members.length]);
+  }, [memberIdsKey]);
 
   const totals = useMemo(
-    () => calculateTripTotals(trip.expenses, selectedDate, trip.exchangeRate),
-    [trip.expenses, selectedDate, trip.exchangeRate]
+    () => calculateTripTotals(trip.expenses, selectedDate, trip.exchangeRate, trip.currency),
+    [trip.expenses, selectedDate, trip.exchangeRate, trip.currency]
   );
 
   const settlement = useMemo(
-    () => calculateSettlement(trip.expenses, trip.members, trip.exchangeRate),
-    [trip.expenses, trip.members, trip.exchangeRate]
+    () => calculateSettlement(trip.expenses, trip.members, trip.exchangeRate, trip.currency),
+    [trip.expenses, trip.members, trip.exchangeRate, trip.currency]
   );
 
   const memberById = (id: string) => trip.members.find((m) => m.id === id);
@@ -138,21 +173,39 @@ export function MoneyTab({
     }
     setCustomSplits(nextCustom);
     setSubTab('records');
+    window.setTimeout(() => {
+      if (formRef.current && typeof formRef.current.scrollIntoView === 'function') {
+        formRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }, 0);
   };
 
   const handleSubmitExpense = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || numericAmount <= 0 || !paidBy) return;
+    if (!title.trim()) {
+      onToast('請輸入品項名稱', 'error');
+      return;
+    }
+    if (numericAmount <= 0) {
+      onToast('請輸入大於 0 的金額', 'error');
+      return;
+    }
+    if (!paidBy) return;
 
     let finalParticipants = participants;
     let finalCustomSplits: Record<string, number> | undefined = undefined;
 
     if (splitMode === 'custom') {
       const parsedMap: Record<string, number> = {};
-      Object.entries(customSplits).forEach(([mid, str]) => {
+      for (const [mid, str] of Object.entries(customSplits)) {
+        if (str.trim() === '') continue;
         const val = Number(str);
+        if (!Number.isFinite(val) || val < 0) {
+          onToast('分攤金額不可為負數', 'error');
+          return;
+        }
         if (val > 0) parsedMap[mid] = val;
-      });
+      }
       const sum = Object.values(parsedMap).reduce((a, b) => a + b, 0);
       if (Math.abs(sum - numericAmount) > 0.01) {
         onToast(`自訂分攤總和 (${sum}) 需等於支出金額 (${numericAmount})`, 'error');
@@ -228,10 +281,31 @@ export function MoneyTab({
               <span className="mr-2 text-slate-400 font-mono">1 {trip.currency} =</span>
               <input
                 type="number"
-                value={trip.exchangeRate}
+                value={rateInput}
                 step="any"
                 min="0.0001"
-                onChange={(e) => onUpdateExchangeRate(Number(e.target.value))}
+                onFocus={() => {
+                  rateFocusedRef.current = true;
+                }}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setRateInput(val);
+                  if (val.trim() !== '') {
+                    const parsed = Number(val);
+                    if (Number.isFinite(parsed) && parsed > 0) {
+                      onUpdateExchangeRate(parsed);
+                    }
+                  }
+                }}
+                onBlur={() => {
+                  rateFocusedRef.current = false;
+                  const parsed = Number(rateInput);
+                  if (rateInput.trim() === '' || !Number.isFinite(parsed) || parsed <= 0) {
+                    setRateInput(String(trip.exchangeRate));
+                  } else {
+                    setRateInput(String(parsed));
+                  }
+                }}
                 className="w-16 bg-transparent text-orange-500 font-black text-center outline-none border-b border-transparent focus:border-orange-300"
               />
               <span className="ml-2 text-slate-400 font-mono">TWD</span>
@@ -286,6 +360,7 @@ export function MoneyTab({
         >
           {/* 記一筆 / 編輯支出表單 */}
           <form
+            ref={formRef}
             onSubmit={handleSubmitExpense}
             className="bg-white p-5 rounded-2xl shadow-sm space-y-3.5 mb-5 border-2 border-orange-100"
           >
@@ -327,19 +402,30 @@ export function MoneyTab({
             </div>
 
             <div className="flex gap-2">
-              {trip.currency !== 'TWD' && (
+              {(trip.currency !== 'TWD' || currency !== 'TWD') && (
                 <div className="flex bg-slate-50 rounded-xl p-1 gap-1 border border-slate-100 flex-none">
-                  <button
-                    type="button"
-                    onClick={() => setCurrency(trip.currency)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                      currency === trip.currency
-                        ? 'bg-white shadow-sm text-blue-600 border border-blue-100'
-                        : 'text-slate-400 hover:text-slate-600'
-                    }`}
-                  >
-                    {trip.currency}
-                  </button>
+                  {trip.currency !== 'TWD' && (
+                    <button
+                      type="button"
+                      onClick={() => setCurrency(trip.currency)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                        currency === trip.currency
+                          ? 'bg-white shadow-sm text-blue-600 border border-blue-100'
+                          : 'text-slate-400 hover:text-slate-600'
+                      }`}
+                    >
+                      {trip.currency}
+                    </button>
+                  )}
+                  {currency !== trip.currency && currency !== 'TWD' && (
+                    <button
+                      type="button"
+                      onClick={() => setCurrency(currency)}
+                      className="px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-white shadow-sm text-purple-600 border border-purple-100"
+                    >
+                      {currency}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setCurrency('TWD')}
@@ -456,7 +542,7 @@ export function MoneyTab({
                       每人約 {currencySymbol}
                       {Math.round(equalPerPerson).toLocaleString()}
                       {currency !== 'TWD' &&
-                        `（≈ NT$ ${Math.round(toTWD(equalPerPerson, currency, trip.exchangeRate)).toLocaleString()}）`}
+                        `（≈ NT$ ${Math.round(toTWD(equalPerPerson, currency, trip.exchangeRate, trip.currency)).toLocaleString()}）`}
                     </p>
                   )}
                 </>
@@ -597,7 +683,7 @@ export function MoneyTab({
                       </span>
                       {exp.currency !== 'TWD' && (
                         <span className="text-[10px] text-slate-400">
-                          ≈ NT$ {Math.round(toTWD(exp.amount, exp.currency, trip.exchangeRate)).toLocaleString()}
+                          ≈ NT$ {Math.round(toTWD(exp.amount, exp.currency, trip.exchangeRate, trip.currency)).toLocaleString()}
                         </span>
                       )}
                     </div>
@@ -613,7 +699,12 @@ export function MoneyTab({
                     )}
                     <button
                       type="button"
-                      onClick={() => onDeleteExpense(exp.id)}
+                      onClick={() => {
+                        if (editingId === exp.id) {
+                          resetForm();
+                        }
+                        onDeleteExpense(exp.id);
+                      }}
                       aria-label="刪除支出"
                       className="w-6 h-6 flex items-center justify-center text-slate-300 hover:text-red-400 transition-colors"
                     >

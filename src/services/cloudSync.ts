@@ -12,6 +12,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
   Unsubscribe,
 } from 'firebase/firestore';
 import { db } from './firebase';
@@ -129,18 +130,21 @@ export async function respondToFriendRequest(
     await updateDoc(reqRef, { status: 'declined' });
     return;
   }
-  await updateDoc(reqRef, { status: 'accepted' });
-  await updateDoc(doc(db, 'users', currentUid), {
+  const batch = writeBatch(db);
+  batch.update(reqRef, { status: 'accepted' });
+  batch.update(doc(db, 'users', currentUid), {
     friends: arrayUnion(request.fromUid),
   });
-  await updateDoc(doc(db, 'users', request.fromUid), {
+  batch.update(doc(db, 'users', request.fromUid), {
     friends: arrayUnion(currentUid),
   });
+  await batch.commit();
 }
 
 export function subscribeFriendRequests(
   uid: string,
-  callback: (requests: FriendRequest[]) => void
+  callback: (requests: FriendRequest[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   if (!db) return () => {};
   const q = query(
@@ -148,30 +152,45 @@ export function subscribeFriendRequests(
     where('toUid', '==', uid),
     where('status', '==', 'pending')
   );
-  return onSnapshot(q, (snap) => {
-    const items = snap.docs.map((d) => ({ ...(d.data() as FriendRequest), id: d.id }));
-    items.sort((a, b) => b.createdAt - a.createdAt);
-    callback(items);
-  });
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((d) => ({ ...(d.data() as FriendRequest), id: d.id }));
+      items.sort((a, b) => b.createdAt - a.createdAt);
+      callback(items);
+    },
+    (err) => {
+      console.warn('[Firestore] subscribeFriendRequests error:', err);
+      onError?.(err);
+    }
+  );
 }
 
 export function subscribeUserProfile(
   uid: string,
-  callback: (profile: UserProfile | null) => void
+  callback: (profile: UserProfile | null) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   if (!db) return () => {};
-  return onSnapshot(doc(db, 'users', uid), (snap) => {
-    if (!snap.exists()) {
-      callback(null);
-      return;
+  return onSnapshot(
+    doc(db, 'users', uid),
+    (snap) => {
+      if (!snap.exists()) {
+        callback(null);
+        return;
+      }
+      const data = snap.data() as UserProfile;
+      callback({
+        ...data,
+        uid: snap.id,
+        friends: Array.isArray(data.friends) ? data.friends : [],
+      });
+    },
+    (err) => {
+      console.warn('[Firestore] subscribeUserProfile error:', err);
+      onError?.(err);
     }
-    const data = snap.data() as UserProfile;
-    callback({
-      ...data,
-      uid: snap.id,
-      friends: Array.isArray(data.friends) ? data.friends : [],
-    });
-  });
+  );
 }
 
 export async function fetchFriendsProfiles(friendUids: string[]): Promise<UserProfile[]> {
@@ -221,16 +240,76 @@ export async function saveCloudTrip(trip: Trip): Promise<void> {
 export async function deleteOrLeaveCloudTrip(trip: Trip, uid: string): Promise<void> {
   if (!db) return;
   const tripRef = doc(db, 'trips', trip.id);
-  if (trip.ownerUid === uid || trip.memberUids.length <= 1) {
+  if (trip.ownerUid === uid) {
     await deleteDoc(tripRef);
-  } else {
-    const remainingMembers = trip.members.filter((m) => m.uid !== uid);
-    await updateDoc(tripRef, {
-      memberUids: arrayRemove(uid),
-      members: remainingMembers,
-      updatedAt: Date.now(),
-    });
+    return;
   }
+
+  const expenses = trip.expenses || [];
+  const isMemberReferenced = (memberId: string) =>
+    expenses.some(
+      (e) =>
+        e.paidBy === memberId ||
+        (e.participants || []).includes(memberId) ||
+        Boolean(e.customSplits && (e.customSplits[memberId] ?? 0) > 0)
+    );
+
+  const nextMembers: TripMember[] = [];
+  for (const m of trip.members || []) {
+    if (m.uid === uid) {
+      if (isMemberReferenced(m.id)) {
+        nextMembers.push({
+          ...m,
+          uid: null,
+          email: null,
+          photoURL: null,
+        });
+      }
+      // 未被支出參照者直接移除
+    } else {
+      nextMembers.push(m);
+    }
+  }
+
+  await updateDoc(tripRef, {
+    memberUids: arrayRemove(uid),
+    members: nextMembers,
+    updatedAt: Date.now(),
+  });
+}
+
+function upsertMemberInList(
+  members: TripMember[],
+  user: { uid: string; displayName?: string; email?: string; photoURL?: string },
+  fallbackName: string
+): TripMember[] {
+  const targetId = `u_${user.uid}`;
+  const existingIdx = members.findIndex((m) => m.id === targetId || m.uid === user.uid);
+  if (existingIdx !== -1) {
+    return members.map((m, idx) =>
+      idx === existingIdx
+        ? {
+            ...m,
+            name: user.displayName || m.name || fallbackName,
+            uid: user.uid,
+            email: user.email ?? m.email ?? null,
+            photoURL: user.photoURL ?? m.photoURL ?? null,
+          }
+        : m
+    );
+  }
+  const nextColor = MEMBER_COLORS[members.length % MEMBER_COLORS.length];
+  return [
+    ...members,
+    {
+      id: targetId,
+      name: user.displayName || fallbackName,
+      uid: user.uid,
+      email: user.email ?? null,
+      photoURL: user.photoURL ?? null,
+      color: nextColor,
+    },
+  ];
 }
 
 export async function joinTripByInviteCode(
@@ -254,18 +333,8 @@ export async function joinTripByInviteCode(
     return trip;
   }
 
-  const nextColor = MEMBER_COLORS[trip.members.length % MEMBER_COLORS.length];
-  const newMember: TripMember = {
-    id: `u_${userProfile.uid}`,
-    name: userProfile.displayName || '新旅伴',
-    uid: userProfile.uid,
-    email: userProfile.email,
-    photoURL: userProfile.photoURL,
-    color: nextColor,
-  };
-
-  const updatedMembers = [...trip.members, newMember];
-  const updatedUids = Array.from(new Set([...trip.memberUids, userProfile.uid]));
+  const updatedMembers = upsertMemberInList(trip.members || [], userProfile, '新旅伴');
+  const updatedUids = Array.from(new Set([...(trip.memberUids || []), userProfile.uid]));
   const updatedAt = Date.now();
 
   await updateDoc(tripDoc.ref, {
@@ -286,20 +355,15 @@ export async function addFriendToTripCloud(trip: Trip, friend: UserProfile): Pro
   const already = trip.memberUids.includes(friend.uid);
   if (already) return trip;
 
-  const nextColor = MEMBER_COLORS[trip.members.length % MEMBER_COLORS.length];
-  const newMember: TripMember = {
-    id: `u_${friend.uid}`,
-    name: friend.displayName || friend.email || '好友',
-    uid: friend.uid,
-    email: friend.email,
-    photoURL: friend.photoURL,
-    color: nextColor,
-  };
-
+  const updatedMembers = upsertMemberInList(
+    trip.members || [],
+    friend,
+    friend.email || '好友'
+  );
   const updated: Trip = {
     ...trip,
-    members: [...trip.members, newMember],
-    memberUids: Array.from(new Set([...trip.memberUids, friend.uid])),
+    members: updatedMembers,
+    memberUids: Array.from(new Set([...(trip.memberUids || []), friend.uid])),
     updatedAt: Date.now(),
   };
   await saveCloudTrip(updated);

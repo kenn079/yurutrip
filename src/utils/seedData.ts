@@ -130,6 +130,8 @@ export function convertLegacyBackupToTrip(
   const primaryMemberId = members[0].id;
 
   const itinerary: Record<string, ItineraryItem[]> = {};
+  const seenItineraryIds = new Set<string>();
+  let itineraryFallbackOffset = 0;
   if (rawItinerary) {
     for (const dateKey of Object.keys(rawItinerary).sort()) {
       if (!DATE_KEY_RE.test(dateKey)) continue;
@@ -140,11 +142,23 @@ export function convertLegacyBackupToTrip(
         .map((entry, idx) => {
           const cat = entry.category as ItineraryCategory;
           const rawId = entry.id;
+          let baseId: string;
+          if (typeof rawId === 'string' && rawId.startsWith('it_')) {
+            baseId = rawId;
+          } else if (rawId !== undefined && rawId !== null && String(rawId).trim() !== '') {
+            baseId = `it_${rawId}`;
+          } else {
+            itineraryFallbackOffset++;
+            baseId = `it_${dateKey}_${idx}_${itineraryFallbackOffset}`;
+          }
+          let id = baseId;
+          let suffix = 1;
+          while (seenItineraryIds.has(id)) {
+            id = `${baseId}_${suffix++}`;
+          }
+          seenItineraryIds.add(id);
           return {
-            id:
-              typeof rawId === 'string' && rawId.startsWith('it_')
-                ? rawId
-                : `it_${rawId ?? `${dateKey}_${idx}`}`,
+            id,
             time:
               typeof entry.time === 'string' && entry.time.trim()
                 ? entry.time.trim()
@@ -158,6 +172,7 @@ export function convertLegacyBackupToTrip(
   }
 
   const expenses: ExpenseRecord[] = [];
+  const seenExpenseIds = new Set<string>();
   if (rawExpenses) {
     let fallbackOffset = 0;
     for (const dateKey of Object.keys(rawExpenses).sort()) {
@@ -177,11 +192,24 @@ export function convertLegacyBackupToTrip(
             ? rawId
             : Date.now() + fallbackOffset++;
 
+        let baseId: string;
+        if (typeof rawId === 'string' && rawId.startsWith('exp_')) {
+          baseId = rawId;
+        } else if (rawId !== undefined && rawId !== null && String(rawId).trim() !== '') {
+          baseId = `exp_${rawId}`;
+        } else {
+          fallbackOffset++;
+          baseId = `exp_${dateKey}_${fallbackOffset}`;
+        }
+        let id = baseId;
+        let suffix = 1;
+        while (seenExpenseIds.has(id)) {
+          id = `${baseId}_${suffix++}`;
+        }
+        seenExpenseIds.add(id);
+
         expenses.push({
-          id:
-            typeof rawId === 'string' && rawId.startsWith('exp_')
-              ? rawId
-              : `exp_${rawId ?? `${dateKey}_${fallbackOffset}`}`,
+          id,
           date: dateKey,
           type: 'expense',
           category: VALID_EXPENSE_CATEGORIES.has(cat) ? cat : '其他',
@@ -493,6 +521,18 @@ export function bindTripToOwner(trip: Trip, owner: UserProfile): Trip {
         ...(nextCustomSplits ? { customSplits: nextCustomSplits } : {}),
       };
     });
+  } else if (!alreadyBound) {
+    nextMembers = [
+      ...trip.members,
+      {
+        id: targetMemberId,
+        name: owner.displayName || '我',
+        uid: owner.uid,
+        email: owner.email,
+        photoURL: owner.photoURL,
+        color: MEMBER_COLORS[trip.members.length % MEMBER_COLORS.length],
+      },
+    ];
   }
 
   return {

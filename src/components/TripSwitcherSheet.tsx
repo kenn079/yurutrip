@@ -1,7 +1,7 @@
 import { useRef } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Trip } from '../types/trip';
-import { formatDateRange, generateTripDates } from '../utils/date';
+import { formatDateRange, formatLocalDate, generateTripDates } from '../utils/date';
 import { exportTripsToJson, parseImportedTrips } from '../utils/storage';
 
 interface TripSwitcherSheetProps {
@@ -39,9 +39,9 @@ export function TripSwitcherSheet({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `yuru-camp-trips-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `yuru-camp-trips-${formatLocalDate(new Date())}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     onToast('已匯出全部行程備份', 'success');
   };
 
@@ -59,6 +59,10 @@ export function TripSwitcherSheet({
       } finally {
         e.target.value = '';
       }
+    };
+    reader.onerror = () => {
+      onToast('讀取檔案失敗，請重試', 'error');
+      e.target.value = '';
     };
     reader.readAsText(file);
   };

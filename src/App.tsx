@@ -1,8 +1,7 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { AppTab } from './types/trip';
 import { useTripStore } from './hooks/useTripStore';
-import { calculateSettlement } from './utils/settlement';
 import { Header } from './components/Header';
 import { BottomNav } from './components/BottomNav';
 import { ScheduleTab } from './components/ScheduleTab';
@@ -28,15 +27,21 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
   const store = useTripStore(showToast);
 
-  const unsettledTransfers = useMemo(() => {
-    return calculateSettlement(
-      store.activeTrip.expenses,
-      store.activeTrip.members,
-      store.activeTrip.exchangeRate
-    ).transfers.length;
-  }, [store.activeTrip.expenses, store.activeTrip.members, store.activeTrip.exchangeRate]);
+  useEffect(() => {
+    if (store.pendingJoinCode) {
+      setCurrentTab('companions');
+    }
+  }, [store.pendingJoinCode]);
 
   const deletingTrip = store.trips.find((t) => t.id === deletingTripId) ?? null;
 
@@ -111,19 +116,11 @@ export default function App() {
                 friends={store.friends}
                 friendRequests={store.friendRequests}
                 pendingJoinCode={store.pendingJoinCode}
-                authError={store.authError}
-                isSigningIn={store.isSigningIn}
-                isInAppBrowserEnv={store.isInAppBrowserEnv}
-                onClearAuthError={store.clearAuthError}
                 onClearPendingJoinCode={store.clearPendingJoinCode}
                 onAddVirtualMember={store.addVirtualMember}
                 onUpdateMemberName={store.updateMemberName}
                 onRemoveMember={store.removeMember}
                 onAddFriendToTrip={store.addFriendMemberToTrip}
-                onSignInGoogle={store.signInWithGoogle}
-                onSignInGoogleRedirect={store.signInWithGoogleRedirect}
-                onSignOutGoogle={store.signOutGoogle}
-                onUploadLocalTrips={store.uploadLocalTripsToCloud}
                 onSendFriendRequest={store.sendFriendRequestByQuery}
                 onRespondFriendRequest={store.handleFriendRequest}
                 onJoinByInviteCode={store.joinByInviteCode}
@@ -138,7 +135,6 @@ export default function App() {
         currentTab={currentTab}
         onChangeTab={setCurrentTab}
         pendingFriendRequests={store.friendRequests.length}
-        unsettledTransfers={unsettledTransfers}
       />
 
       <TripSwitcherSheet
@@ -159,6 +155,17 @@ export default function App() {
         open={tripFormMode !== null}
         mode={tripFormMode ?? 'create'}
         initialTrip={store.activeTrip}
+        isCloudMode={store.isCloudMode}
+        userProfile={store.userProfile}
+        authError={store.authError}
+        isSigningIn={store.isSigningIn}
+        isInAppBrowserEnv={store.isInAppBrowserEnv}
+        onClearAuthError={store.clearAuthError}
+        onSignInGoogle={store.signInWithGoogle}
+        onSignInGoogleRedirect={store.signInWithGoogleRedirect}
+        onSignOutGoogle={store.signOutGoogle}
+        onUploadLocalTrips={store.uploadLocalTripsToCloud}
+        onToast={showToast}
         onClose={() => setTripFormMode(null)}
         onSubmit={(data) => {
           if (tripFormMode === 'edit') {

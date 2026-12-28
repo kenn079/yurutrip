@@ -51,7 +51,7 @@ export function FlightModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!from.trim() || !to.trim()) return;
+    if (!date || !from.trim() || !to.trim()) return;
     onSave({
       id: initialFlight?.id,
       date,

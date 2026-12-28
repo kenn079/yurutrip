@@ -10,13 +10,31 @@ export interface TripDateInfo {
  * 以本地中午 12:00 解析 YYYY-MM-DD，避免任何時區偏移問題
  */
 export function parseLocalDate(ymd: string): Date {
-  const parts = ymd.split('-').map(Number);
-  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) {
+  const fallback = () => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0);
+  };
+  if (typeof ymd !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) {
+    return fallback();
   }
-  const [year, month, day] = parts;
-  return new Date(year, month - 1, day, 12, 0, 0);
+  const [year, month, day] = ymd.split('-').map(Number);
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    year < 1900 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return fallback();
+  }
+  const d = new Date(year, month - 1, day, 12, 0, 0);
+  if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
+    return fallback();
+  }
+  return d;
 }
 
 /**

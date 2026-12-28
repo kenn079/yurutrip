@@ -81,6 +81,14 @@ export function Header({
                 <i className="fa-solid fa-rotate fa-spin mr-0.5" /> 同步
               </span>
             )}
+            {syncStatus === 'error' && (
+              <span
+                className="text-[10px] text-red-500 bg-red-50 border border-red-100 px-1.5 py-0.5 rounded-md font-bold"
+                title="雲端同步發生異常，資料已暫存於本機"
+              >
+                <i className="fa-solid fa-triangle-exclamation mr-0.5" /> 同步異常
+              </span>
+            )}
           </div>
         </div>
 

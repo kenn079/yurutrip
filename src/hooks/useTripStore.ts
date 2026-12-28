@@ -57,6 +57,28 @@ function isPureLocalTrip(trip: Trip): boolean {
   return !trip.ownerUid && (!trip.memberUids || trip.memberUids.length === 0);
 }
 
+function detachForeignOwnership(trip: Trip, currentUser: UserProfile | null): Trip {
+  const currentUid = currentUser?.uid ?? null;
+  const members = (trip.members || []).map((m) => {
+    if (m.uid && m.uid !== currentUid) {
+      return {
+        ...m,
+        uid: null,
+        email: null,
+        photoURL: null,
+      };
+    }
+    return m;
+  });
+  return {
+    ...trip,
+    members,
+    ownerUid: currentUid,
+    memberUids: currentUid ? [currentUid] : [],
+    inviteCode: generateInviteCode(),
+  };
+}
+
 interface InitialState {
   trips: Trip[];
   activeTripId: string;
@@ -95,6 +117,13 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
   const [lastDayByTrip, setLastDayByTrip] = useState<Record<string, string>>(
     initialRef.current.lastDayByTrip
   );
+
+  // 追蹤最新 trips / activeTripId 避免快速連續操作或非同步回呼讀到舊 closure
+  const tripsRef = useRef<Trip[]>(trips);
+  tripsRef.current = trips;
+  const activeTripIdRef = useRef<string>(activeTripId);
+  activeTripIdRef.current = activeTripId;
+  const inFlightSavesRef = useRef<number>(0);
 
   // Firebase Auth & Social state
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
@@ -191,6 +220,8 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
 
     const unsub = onAuthStateChanged(auth, async (user) => {
       if (!user) {
+        unsyncedCloudIdsRef.current.clear();
+        deletedTripIdsRef.current.clear();
         setUserProfile(null);
         setFriends([]);
         setFriendRequests([]);
@@ -237,32 +268,49 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
         const cloudIds = new Set(cloudTrips.map((t) => t.id));
         cloudIds.forEach((id) => unsyncedCloudIdsRef.current.delete(id));
 
-        setTrips((prev) => {
-          const preservedLocal = prev.filter(
+        const prev = tripsRef.current;
+        const preservedLocal = prev.filter(
+          (p) =>
+            !cloudIds.has(p.id) &&
+            !deletedTripIdsRef.current.has(p.id) &&
+            (isPureLocalTrip(p) ||
+              (unsyncedCloudIdsRef.current.has(p.id) && p.memberUids.includes(uid)))
+        );
+
+        let merged = [...cloudTrips, ...preservedLocal];
+        if (merged.length === 0) {
+          const ownOrLocalPrev = prev.filter(
             (p) =>
-              !cloudIds.has(p.id) &&
               !deletedTripIdsRef.current.has(p.id) &&
-              (isPureLocalTrip(p) || unsyncedCloudIdsRef.current.has(p.id))
+              (isPureLocalTrip(p) || p.memberUids.includes(uid))
           );
+          merged = ownOrLocalPrev.length > 0 ? ownOrLocalPrev : [createStarterDemoTrip(userProfile)];
+        }
 
-          const merged = [...cloudTrips, ...preservedLocal];
-          return merged.length > 0 ? merged : prev;
-        });
+        tripsRef.current = merged;
+        setTrips(merged);
 
-        setActiveTripId((prev) => {
-          if (cloudTrips.some((t) => t.id === prev)) return prev;
+        const prevActive = activeTripIdRef.current;
+        let nextActiveId = prevActive;
+        if (!merged.some((t) => t.id === prevActive)) {
           const remembered = loadActiveTripId();
-          if (remembered) return remembered;
-          if (
+          if (remembered && merged.some((t) => t.id === remembered)) {
+            nextActiveId = remembered;
+          } else if (
             userProfile.lastActiveTripId &&
-            cloudTrips.some((t) => t.id === userProfile.lastActiveTripId)
+            merged.some((t) => t.id === userProfile.lastActiveTripId)
           ) {
-            return userProfile.lastActiveTripId;
+            nextActiveId = userProfile.lastActiveTripId;
+          } else {
+            nextActiveId = merged[0].id;
           }
-          return prev;
-        });
+        }
+        activeTripIdRef.current = nextActiveId;
+        setActiveTripId(nextActiveId);
 
-        setSyncStatus('synced');
+        if (inFlightSavesRef.current === 0) {
+          setSyncStatus('synced');
+        }
       },
       () => {
         setSyncStatus('error');
@@ -309,7 +357,9 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
       unsyncedCloudIdsRef.current.add(bound.id);
     }
 
-    setTrips((prev) => prev.map((t) => boundMap.get(t.id) ?? t));
+    const nextTrips = trips.map((t) => boundMap.get(t.id) ?? t);
+    tripsRef.current = nextTrips;
+    setTrips(nextTrips);
 
     boundMap.forEach((bound) => {
       void saveCloudTrip(bound).catch((err) => {
@@ -329,23 +379,31 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
         unsyncedCloudIdsRef.current.add(finalTrip.id);
       }
 
-      setTrips((prev) => {
-        const idx = prev.findIndex((t) => t.id === finalTrip.id);
-        if (idx === -1) return [finalTrip, ...prev];
-        const copy = [...prev];
-        copy[idx] = finalTrip;
-        return copy;
-      });
+      const prevList = tripsRef.current;
+      const idx = prevList.findIndex((t) => t.id === finalTrip.id);
+      const nextList =
+        idx === -1
+          ? [finalTrip, ...prevList]
+          : prevList.map((item, i) => (i === idx ? finalTrip : item));
+      tripsRef.current = nextList;
+      setTrips(nextList);
 
       if (isCloudMode && finalTrip.memberUids.includes(userProfile!.uid)) {
+        inFlightSavesRef.current += 1;
+        setSyncStatus('syncing');
+        let hadError = false;
         try {
-          setSyncStatus('syncing');
           await saveCloudTrip(finalTrip);
-          setSyncStatus('synced');
         } catch (err) {
+          hadError = true;
           console.error(err);
           setSyncStatus('error');
           onToast('雲端同步失敗，請檢查網路或權限設定', 'error');
+        } finally {
+          inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+          if (!hadError && inFlightSavesRef.current === 0) {
+            setSyncStatus('synced');
+          }
         }
       }
     },
@@ -354,19 +412,24 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
 
   const mutateActiveTrip = useCallback(
     (updater: (trip: Trip) => Trip) => {
+      const currentList = tripsRef.current;
+      const currentActive =
+        currentList.find((t) => t.id === activeTripIdRef.current) ?? currentList[0];
+      if (!currentActive) return;
       const next: Trip = {
-        ...updater(activeTrip),
+        ...updater(currentActive),
         updatedAt: Date.now(),
       };
       void persistTrip(next);
     },
-    [activeTrip, persistTrip]
+    [persistTrip]
   );
 
   // ---------- 行程切換與管理 ----------
 
   const selectTrip = useCallback(
     (tripId: string) => {
+      activeTripIdRef.current = tripId;
       setActiveTripId(tripId);
       saveActiveTripId(tripId);
       if (isCloudMode && userProfile) {
@@ -392,7 +455,10 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
       if (isCloudMode && userProfile) {
         unsyncedCloudIdsRef.current.add(created.id);
       }
-      setTrips((prev) => [created, ...prev]);
+      const nextTrips = [created, ...tripsRef.current];
+      tripsRef.current = nextTrips;
+      setTrips(nextTrips);
+      activeTripIdRef.current = created.id;
       setActiveTripId(created.id);
       saveActiveTripId(created.id);
       setLastDayByTrip((prev) => ({
@@ -442,33 +508,33 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
 
   const duplicateTrip = useCallback(
     (tripId: string) => {
-      const source = trips.find((t) => t.id === tripId);
+      const source = tripsRef.current.find((t) => t.id === tripId);
       if (!source) return;
       const now = Date.now();
       const rawCopy: Trip = {
         ...JSON.parse(JSON.stringify(source)),
         id: generateId('trip'),
         title: `${source.title} (複製)`,
-        inviteCode: generateInviteCode(),
-        ownerUid: userProfile?.uid ?? null,
-        memberUids: userProfile ? [userProfile.uid] : [],
         createdAt: now,
         updatedAt: now,
       };
-      const copy = userProfile ? bindTripToOwner(rawCopy, userProfile) : rawCopy;
-      selectTrip(copy.id);
+      const detached = detachForeignOwnership(rawCopy, userProfile);
+      const copy = userProfile ? bindTripToOwner(detached, userProfile) : detached;
       void persistTrip(copy);
+      selectTrip(copy.id);
       onToast(`已複製為「${copy.title}」`, 'success');
     },
-    [trips, userProfile, persistTrip, selectTrip, onToast]
+    [userProfile, persistTrip, selectTrip, onToast]
   );
 
   const deleteOrLeaveTrip = useCallback(
     async (tripId: string) => {
-      const target = trips.find((t) => t.id === tripId);
+      const previousTrips = tripsRef.current;
+      const previousActiveId = activeTripIdRef.current;
+      const target = previousTrips.find((t) => t.id === tripId);
       if (!target) return;
 
-      if (trips.length <= 1) {
+      if (previousTrips.length <= 1) {
         onToast('至少需要保留一趟行程喔', 'info');
         return;
       }
@@ -476,9 +542,16 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
       deletedTripIdsRef.current.add(tripId);
       unsyncedCloudIdsRef.current.delete(tripId);
 
-      const remaining = trips.filter((t) => t.id !== tripId);
+      const remaining = previousTrips.filter((t) => t.id !== tripId);
+      tripsRef.current = remaining;
       setTrips(remaining);
-      if (activeTripId === tripId) {
+      setLastDayByTrip((prev) => {
+        if (!(tripId in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[tripId];
+        return copy;
+      });
+      if (previousActiveId === tripId) {
         selectTrip(remaining[0].id);
       }
 
@@ -486,30 +559,42 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
         try {
           await deleteOrLeaveCloudTrip(target, userProfile.uid);
         } catch {
-          onToast('雲端刪除/退出失敗', 'error');
+          deletedTripIdsRef.current.delete(tripId);
+          tripsRef.current = previousTrips;
+          setTrips(previousTrips);
+          if (previousActiveId === tripId) {
+            selectTrip(previousActiveId);
+          }
+          onToast('雲端刪除/退出失敗，已還原行程', 'error');
+          return;
         }
       }
       onToast(`已移除「${target.title}」`, 'info');
     },
-    [trips, activeTripId, selectTrip, isCloudMode, userProfile, onToast]
+    [selectTrip, isCloudMode, userProfile, onToast]
   );
 
   const importTrips = useCallback(
     (imported: Trip[]) => {
-      const existingIds = new Set(trips.map((t) => t.id));
+      const usedIds = new Set(tripsRef.current.map((t) => t.id));
       const normalized = imported.map((t) => {
+        const uniqueId = usedIds.has(t.id) ? generateId('trip') : t.id;
+        usedIds.add(uniqueId);
         const withUniqueId: Trip = {
           ...t,
-          id: existingIds.has(t.id) ? generateId('trip') : t.id,
+          id: uniqueId,
           updatedAt: Date.now(),
         };
-        const finalTrip = userProfile ? bindTripToOwner(withUniqueId, userProfile) : withUniqueId;
+        const detached = detachForeignOwnership(withUniqueId, userProfile);
+        const finalTrip = userProfile ? bindTripToOwner(detached, userProfile) : detached;
         if (isCloudMode && userProfile) {
           unsyncedCloudIdsRef.current.add(finalTrip.id);
         }
         return finalTrip;
       });
-      setTrips((prev) => [...normalized, ...prev]);
+      const nextTrips = [...normalized, ...tripsRef.current];
+      tripsRef.current = nextTrips;
+      setTrips(nextTrips);
       selectTrip(normalized[0].id);
       if (isCloudMode) {
         normalized.forEach((t) => {
@@ -518,7 +603,7 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
       }
       onToast(`已匯入 ${normalized.length} 趟行程`, 'success');
     },
-    [trips, userProfile, isCloudMode, selectTrip, onToast]
+    [userProfile, isCloudMode, selectTrip, onToast]
   );
 
   // ---------- 航班 ----------
@@ -622,6 +707,12 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
               ...expense,
               id: expense.id,
             };
+          } else {
+            list.unshift({
+              ...expense,
+              id: expense.id,
+              createdAt: Date.now(),
+            });
           }
         } else {
           list.unshift({
@@ -719,14 +810,24 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
         onToast('至少需保留一位旅伴', 'info');
         return;
       }
+      const target = activeTrip.members.find((m) => m.id === memberId);
+      if (
+        target?.uid &&
+        (target.uid === activeTrip.ownerUid || target.uid === userProfile?.uid)
+      ) {
+        onToast('無法移除行程建立者或目前登入帳號', 'error');
+        return;
+      }
       const isReferenced = activeTrip.expenses.some(
-        (e) => e.paidBy === memberId || e.participants.includes(memberId)
+        (e) =>
+          e.paidBy === memberId ||
+          (e.participants || []).includes(memberId) ||
+          Boolean(e.customSplits && (e.customSplits[memberId] ?? 0) > 0)
       );
       if (isReferenced) {
         onToast('此旅伴已有分帳紀錄，無法直接移除', 'error');
         return;
       }
-      const target = activeTrip.members.find((m) => m.id === memberId);
       mutateActiveTrip((t) => ({
         ...t,
         members: t.members.filter((m) => m.id !== memberId),
@@ -734,7 +835,7 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
       }));
       onToast('已移除旅伴', 'info');
     },
-    [activeTrip, mutateActiveTrip, onToast]
+    [activeTrip, userProfile?.uid, mutateActiveTrip, onToast]
   );
 
   const addFriendMemberToTrip = useCallback(
@@ -743,10 +844,16 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
         onToast(`${friend.displayName} 已經在這趟行程裡了`, 'info');
         return;
       }
-      if (isCloudMode) {
+      if (isCloudMode && userProfile) {
         try {
-          const updated = await addFriendToTripCloud(activeTrip, friend);
-          setTrips((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+          const preparedTrip = isPureLocalTrip(activeTrip)
+            ? bindTripToOwner(activeTrip, userProfile)
+            : activeTrip;
+          unsyncedCloudIdsRef.current.add(preparedTrip.id);
+          const updated = await addFriendToTripCloud(preparedTrip, friend);
+          const nextTrips = tripsRef.current.map((t) => (t.id === updated.id ? updated : t));
+          tripsRef.current = nextTrips;
+          setTrips(nextTrips);
           onToast(`已將「${friend.displayName}」加入本行程`, 'success');
         } catch {
           onToast('加入好友失敗，請稍後再試', 'error');
@@ -755,7 +862,7 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
         addVirtualMember(friend.displayName);
       }
     },
-    [activeTrip, isCloudMode, addVirtualMember, onToast]
+    [activeTrip, isCloudMode, userProfile, addVirtualMember, onToast]
   );
 
   // ---------- 帳號與好友操作 ----------
@@ -836,17 +943,37 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
     if (!userProfile || !isCloudMode) return;
     try {
       setSyncStatus('syncing');
-      const localTrips = loadTripsFromStorage() || [];
+      const currentTrips = tripsRef.current;
+      const targets = currentTrips.filter(
+        (t) =>
+          !deletedTripIdsRef.current.has(t.id) &&
+          (isPureLocalTrip(t) ||
+            (unsyncedCloudIdsRef.current.has(t.id) &&
+              (t.ownerUid === userProfile.uid || t.memberUids.includes(userProfile.uid))))
+      );
+      if (targets.length === 0) {
+        setSyncStatus('synced');
+        onToast('目前沒有需要上傳的本機行程', 'success');
+        return;
+      }
+      const boundMap = new Map<string, Trip>();
+      for (const t of targets) {
+        const synced = isPureLocalTrip(t) ? bindTripToOwner(t, userProfile) : t;
+        boundMap.set(t.id, synced);
+        unsyncedCloudIdsRef.current.add(synced.id);
+      }
+      const nextTrips = currentTrips.map((t) => boundMap.get(t.id) ?? t);
+      tripsRef.current = nextTrips;
+      setTrips(nextTrips);
+
       let count = 0;
-      for (const t of localTrips) {
-        if (!t.ownerUid) {
-          const synced = bindTripToOwner(t, userProfile);
-          await saveCloudTrip(synced);
-          count++;
-        }
+      for (const synced of boundMap.values()) {
+        await saveCloudTrip(synced);
+        unsyncedCloudIdsRef.current.delete(synced.id);
+        count++;
       }
       setSyncStatus('synced');
-      onToast(count > 0 ? `已將 ${count} 趟本機行程同步上雲端` : '目前沒有需要上傳的本機行程', 'success');
+      onToast(`已將 ${count} 趟行程同步上雲端`, 'success');
     } catch {
       setSyncStatus('error');
       onToast('同步失敗，請確認網路連線後重試', 'error');
@@ -897,10 +1024,13 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
       }
       try {
         const joined = await joinTripByInviteCode(code, userProfile);
-        setTrips((prev) => {
-          const exists = prev.some((t) => t.id === joined.id);
-          return exists ? prev.map((t) => (t.id === joined.id ? joined : t)) : [joined, ...prev];
-        });
+        deletedTripIdsRef.current.delete(joined.id);
+        unsyncedCloudIdsRef.current.add(joined.id);
+        const prev = tripsRef.current;
+        const exists = prev.some((t) => t.id === joined.id);
+        const nextTrips = exists ? prev.map((t) => (t.id === joined.id ? joined : t)) : [joined, ...prev];
+        tripsRef.current = nextTrips;
+        setTrips(nextTrips);
         selectTrip(joined.id);
         setPendingJoinCode(null);
         onToast(`成功加入「${joined.title}」△`, 'success');

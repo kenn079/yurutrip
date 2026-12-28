@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FriendRequest, Trip, UserProfile } from '../types/trip';
 
 interface CompanionsTabProps {
@@ -8,19 +8,11 @@ interface CompanionsTabProps {
   friends: UserProfile[];
   friendRequests: FriendRequest[];
   pendingJoinCode: string | null;
-  authError: string | null;
-  isSigningIn: boolean;
-  isInAppBrowserEnv: boolean;
-  onClearAuthError: () => void;
   onClearPendingJoinCode: () => void;
   onAddVirtualMember: (name: string) => void;
   onUpdateMemberName: (memberId: string, name: string) => void;
   onRemoveMember: (memberId: string) => void;
   onAddFriendToTrip: (friend: UserProfile) => void;
-  onSignInGoogle: () => void;
-  onSignInGoogleRedirect: () => void;
-  onSignOutGoogle: () => void;
-  onUploadLocalTrips: () => void;
   onSendFriendRequest: (query: string) => Promise<boolean>;
   onRespondFriendRequest: (req: FriendRequest, accept: boolean) => void;
   onJoinByInviteCode: (code: string) => Promise<unknown>;
@@ -34,19 +26,11 @@ export function CompanionsTab({
   friends,
   friendRequests,
   pendingJoinCode,
-  authError,
-  isSigningIn,
-  isInAppBrowserEnv,
-  onClearAuthError,
   onClearPendingJoinCode,
   onAddVirtualMember,
   onUpdateMemberName,
   onRemoveMember,
   onAddFriendToTrip,
-  onSignInGoogle,
-  onSignInGoogleRedirect,
-  onSignOutGoogle,
-  onUploadLocalTrips,
   onSendFriendRequest,
   onRespondFriendRequest,
   onJoinByInviteCode,
@@ -57,6 +41,17 @@ export function CompanionsTab({
   const [editingName, setEditingName] = useState('');
   const [friendQuery, setFriendQuery] = useState('');
   const [inviteInput, setInviteInput] = useState(pendingJoinCode || '');
+
+  useEffect(() => {
+    if (pendingJoinCode) {
+      setInviteInput(pendingJoinCode);
+    }
+  }, [pendingJoinCode]);
+
+  useEffect(() => {
+    setEditingMemberId(null);
+    setEditingName('');
+  }, [trip.id]);
 
   const handleAddMember = (e: React.FormEvent) => {
     e.preventDefault();
@@ -118,135 +113,6 @@ export function CompanionsTab({
         </div>
       )}
 
-      {/* Google 帳號登入入口 */}
-      <section className="bg-white rounded-2xl p-5 border-2 border-blue-100 shadow-sm space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-black text-slate-700 flex items-center gap-2">
-            <i className="fa-brands fa-google text-blue-500" />
-            Google 帳號與同步
-          </h2>
-          {isCloudMode && (
-            <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-              已連線同步
-            </span>
-          )}
-        </div>
-
-        {isCloudMode && userProfile ? (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-3 bg-blue-50/60 p-3 rounded-xl border border-blue-100">
-              <div className="flex items-center gap-2.5 min-w-0">
-                {userProfile.photoURL ? (
-                  <img
-                    src={userProfile.photoURL}
-                    alt={userProfile.displayName}
-                    className="w-10 h-10 rounded-full object-cover border-2 border-white shadow-sm"
-                  />
-                ) : (
-                  <span className="w-10 h-10 rounded-full bg-rinBlue text-white font-black flex items-center justify-center">
-                    {userProfile.displayName.slice(0, 1)}
-                  </span>
-                )}
-                <div className="min-w-0">
-                  <p className="text-sm font-black text-slate-700 truncate">
-                    {userProfile.displayName}
-                  </p>
-                  <p className="text-[11px] text-slate-400 truncate">{userProfile.email}</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={onSignOutGoogle}
-                className="text-xs font-bold text-slate-400 hover:text-red-400 px-2 py-1"
-              >
-                登出
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between bg-amber-50 border border-orange-200 rounded-xl px-3 py-2">
-              <div>
-                <p className="text-[10px] font-bold text-orange-400">我的專屬好友代碼</p>
-                <p className="text-sm font-black font-mono text-orange-600 tracking-wider">
-                  {userProfile.friendCode}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => handleCopyText(userProfile.friendCode, '好友代碼')}
-                className="px-3 py-1.5 rounded-lg bg-white border border-orange-200 text-orange-500 text-xs font-bold hover:bg-orange-50"
-              >
-                複製
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={onUploadLocalTrips}
-              className="w-full py-2.5 rounded-xl bg-blue-50 text-blue-600 border border-blue-200 text-xs font-bold hover:bg-blue-100 transition-colors"
-            >
-              <i className="fa-solid fa-cloud-arrow-up mr-1.5" /> 將本機行程同步到帳號
-            </button>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <p className="text-xs text-slate-500 leading-relaxed">
-              登入 Google 帳號即可跨手機即時同步行程、加旅伴好友，並邀請大家一起編輯與分帳 △
-            </p>
-
-            {isInAppBrowserEnv && (
-              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-800 space-y-2">
-                <p className="font-bold leading-relaxed">
-                  <i className="fa-solid fa-triangle-exclamation mr-1.5 text-amber-500" />
-                  偵測到正在 App 內建瀏覽器（LINE / IG / FB 等）開啟，Google 會封鎖登入。請改用 Safari 或 Chrome 開啟！
-                </p>
-                <button
-                  type="button"
-                  onClick={() => handleCopyText(window.location.href, '網址')}
-                  className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-700 font-bold text-[11px]"
-                >
-                  <i className="fa-regular fa-copy mr-1" /> 複製網址去瀏覽器開
-                </button>
-              </div>
-            )}
-
-            {authError && (
-              <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-xs text-red-700 flex items-start justify-between gap-2">
-                <p className="leading-relaxed font-medium break-words flex-1">{authError}</p>
-                <button
-                  type="button"
-                  onClick={onClearAuthError}
-                  aria-label="關閉錯誤訊息"
-                  className="text-red-400 hover:text-red-600 flex-none px-1"
-                >
-                  <i className="fa-solid fa-times" />
-                </button>
-              </div>
-            )}
-
-            <button
-              type="button"
-              disabled={isSigningIn}
-              onClick={onSignInGoogle}
-              className="w-full py-3.5 rounded-xl bg-rinBlue text-white font-bold text-sm shadow-md shadow-blue-200 hover:bg-blue-600 active:scale-[0.98] disabled:opacity-60 flex items-center justify-center gap-2.5 transition-all"
-            >
-              <span className="w-6 h-6 rounded-full bg-white text-blue-500 flex items-center justify-center text-xs shadow-sm">
-                <i className={isSigningIn ? 'fa-solid fa-spinner fa-spin' : 'fa-brands fa-google'} />
-              </span>
-              {isSigningIn ? '正在開啟登入…' : '使用 Google 帳號登入'}
-            </button>
-
-            <button
-              type="button"
-              disabled={isSigningIn}
-              onClick={onSignInGoogleRedirect}
-              className="w-full text-[11px] font-bold text-slate-400 hover:text-blue-500 py-1 transition-colors"
-            >
-              彈出視窗沒反應？點此改用轉址方式登入
-            </button>
-          </div>
-        )}
-      </section>
-
       {/* 本趟行程旅伴 */}
       <section className="bg-white rounded-2xl p-5 border-2 border-orange-100 shadow-sm space-y-4">
         <div className="flex justify-between items-center">
@@ -286,18 +152,38 @@ export function CompanionsTab({
                     <input
                       value={editingName}
                       onChange={(e) => setEditingName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          if (editingName.trim()) {
+                            onUpdateMemberName(m.id, editingName);
+                            setEditingMemberId(null);
+                          }
+                        } else if (e.key === 'Escape') {
+                          setEditingMemberId(null);
+                        }
+                      }}
                       autoFocus
                       className="flex-1 bg-white border border-orange-300 rounded-lg px-2 py-1 text-xs font-bold outline-none"
                     />
                     <button
                       type="button"
                       onClick={() => {
-                        onUpdateMemberName(m.id, editingName);
-                        setEditingMemberId(null);
+                        if (editingName.trim()) {
+                          onUpdateMemberName(m.id, editingName);
+                          setEditingMemberId(null);
+                        }
                       }}
                       className="text-xs font-bold text-white bg-orange-400 px-2 py-1 rounded-lg"
                     >
                       儲存
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingMemberId(null)}
+                      className="text-xs font-bold text-slate-400 bg-slate-100 px-2 py-1 rounded-lg hover:bg-slate-200"
+                    >
+                      取消
                     </button>
                   </div>
                 ) : (
@@ -331,16 +217,17 @@ export function CompanionsTab({
                   >
                     <i className="fa-solid fa-pen" />
                   </button>
-                  {trip.members.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => onRemoveMember(m.id)}
-                      aria-label="移除旅伴"
-                      className="w-7 h-7 rounded-lg bg-red-50 border border-red-100 text-red-400 hover:bg-red-100 text-xs flex items-center justify-center"
-                    >
-                      <i className="fa-solid fa-times" />
-                    </button>
-                  )}
+                  {trip.members.length > 1 &&
+                    !(m.uid && (m.uid === trip.ownerUid || m.uid === userProfile?.uid)) && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveMember(m.id)}
+                        aria-label="移除旅伴"
+                        className="w-7 h-7 rounded-lg bg-red-50 border border-red-100 text-red-400 hover:bg-red-100 text-xs flex items-center justify-center"
+                      >
+                        <i className="fa-solid fa-times" />
+                      </button>
+                    )}
                 </div>
               )}
             </div>
@@ -423,7 +310,7 @@ export function CompanionsTab({
 
         {!isCloudMode ? (
           <p className="text-xs text-slate-400 py-3 text-center bg-slate-50 rounded-xl border border-dashed border-slate-200">
-            登入上方 Google 帳號後，即可透過好友代碼或 Email 加旅伴好友 △
+            於「行程設定」登入 Google 帳號後，即可透過好友代碼或 Email 加旅伴好友 △
           </p>
         ) : (
           <>
