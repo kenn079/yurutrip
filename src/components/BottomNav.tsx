@@ -22,7 +22,7 @@ export function BottomNav({
 
   return (
     <div
-      className="fixed bottom-4 inset-x-4 md:inset-x-auto md:left-1/2 md:-translate-x-1/2 z-40 flex items-center justify-start md:justify-center pointer-events-none"
+      className="fixed bottom-4 inset-x-4 z-40 flex items-center justify-center pointer-events-none"
       style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
     >
       <nav

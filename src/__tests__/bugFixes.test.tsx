@@ -417,7 +417,7 @@ describe('YuruTrip bug-fix regression tests', () => {
     expect(screen.queryByRole('heading', { name: 'A 的秘密行程' })).not.toBeInTheDocument();
   });
 
-  it('renders BottomNav as a floating liquid-glass sliding-pill icon-only dock (left on mobile, center on desktop) without money badge', () => {
+  it('renders BottomNav as a centered floating liquid-glass sliding-pill icon-only dock without money badge', () => {
     const onChangeTab = vi.fn();
     const { rerender } = render(
       <BottomNav
@@ -429,8 +429,8 @@ describe('YuruTrip bug-fix regression tests', () => {
 
     const nav = screen.getByRole('navigation', { name: '主導覽' });
     const wrapper = nav.closest('.fixed')!;
-    expect(wrapper.className).toContain('justify-start');
-    expect(wrapper.className).toContain('md:justify-center');
+    expect(wrapper.className).toContain('justify-center');
+    expect(wrapper.className).not.toContain('justify-start');
     expect(nav.className).toContain('rounded-full');
     expect(nav.className).toContain('liquid-glass');
 
