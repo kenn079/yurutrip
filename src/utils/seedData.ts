@@ -12,7 +12,6 @@ import {
   TripMember,
   UserProfile,
 } from '../types/trip';
-import { JAPAN_TRIP_2026_BACKUP } from './japanTrip2026Backup';
 
 const VALID_ITINERARY_CATEGORIES = new Set<ItineraryCategory>([
   '景點',
@@ -60,8 +59,8 @@ export function generateInviteCode(): string {
 }
 
 /**
- * 將舊版單行程備份格式（例如 sample/japan_trip_2026_backup.json 的 { tripData: { itinerary, expenses }, rate }）
- * 轉換為新版多行程與旅伴分帳 Trip 結構
+ * 將舊版單行程備份格式（{ tripData: { itinerary, expenses }, rate }）
+ * 轉換為新版多行程與旅伴分帳 Trip 結構，供「匯入備份」手動匯入使用
  */
 export function convertLegacyBackupToTrip(
   raw: unknown,
@@ -249,37 +248,206 @@ export function convertLegacyBackupToTrip(
   };
 }
 
-export function createStarterJapanTrip(owner?: UserProfile | null): Trip {
-  return convertLegacyBackupToTrip(JAPAN_TRIP_2026_BACKUP, {
-    id: 'trip_japan_2026_starter',
-    title: '日本寒假之旅',
-    owner,
-  })!;
-}
-
 /**
- * 判斷是否為尚未編輯過的舊版兩筆空白預設行程；若是則可安全自動升級為完整備份資料
+ * 首次開啟 App 時顯示的公開範例行程（富士山露營 3 天 2 夜）
  */
-export function isUntouchedStarterTrip(trip: Trip): boolean {
-  if (trip.id !== 'trip_japan_2026_starter') return false;
-  if ((trip.expenses?.length ?? 0) > 0) return false;
-  const items = Object.values(trip.itinerary || {}).flat();
-  if (items.length === 0 || items.length > 2) return false;
-  return items.every(
-    (item) =>
-      (item.id === 'it_starter_1' && item.location === '搭車前往大阪市區') ||
-      (item.id === 'it_starter_2' && item.location === '前往成田機場 (NRT)')
-  );
-}
+export function createStarterDemoTrip(owner?: UserProfile | null): Trip {
+  const now = Date.now();
+  const meId = owner ? `u_${owner.uid}` : 'member_me';
+  const rinId = 'member_demo_rin';
+  const nadeshikoId = 'member_demo_nadeshiko';
+  const allMembers = [meId, rinId, nadeshikoId];
 
-export function upgradeUntouchedStarterTrip(trip: Trip): { trip: Trip; upgraded: boolean } {
-  if (!isUntouchedStarterTrip(trip)) {
-    return { trip, upgraded: false };
-  }
-  const converted = convertLegacyBackupToTrip(JAPAN_TRIP_2026_BACKUP, {
-    existingTrip: trip,
-  });
-  return converted ? { trip: converted, upgraded: true } : { trip, upgraded: false };
+  return {
+    id: 'trip_demo_fuji_camp',
+    title: '富士山露營小旅行',
+    startDate: '2026-08-14',
+    endDate: '2026-08-16',
+    currency: 'JPY',
+    exchangeRate: 0.21,
+    translateLang: 'ja',
+    flights: [
+      {
+        id: 'fl_demo_go',
+        date: '2026-08-14',
+        type: '去程',
+        from: 'TPE',
+        to: 'NRT',
+        dep: '08:30',
+        arr: '12:45',
+        flightNumber: 'JX800',
+      },
+      {
+        id: 'fl_demo_back',
+        date: '2026-08-16',
+        type: '回程',
+        from: 'NRT',
+        to: 'TPE',
+        dep: '16:10',
+        arr: '18:55',
+        flightNumber: 'JX803',
+      },
+    ],
+    itinerary: {
+      '2026-08-14': [
+        {
+          id: 'it_demo_1',
+          time: '14:00',
+          category: '交通',
+          location: '新宿巴士總站',
+          note: '搭乘高速巴士前往河口湖',
+        },
+        {
+          id: 'it_demo_2',
+          time: '16:00',
+          category: '景點',
+          location: '本栖湖浩庵露營場',
+          note: '搭帳篷、欣賞湖面逆富士夕陽',
+        },
+        {
+          id: 'it_demo_3',
+          time: '18:30',
+          category: '美食',
+          location: '露營咖哩泡麵',
+          note: '湖邊晚餐配熱可可看星空 △',
+        },
+      ],
+      '2026-08-15': [
+        {
+          id: 'it_demo_4',
+          time: '07:30',
+          category: '景點',
+          location: '本栖湖湖畔日出',
+          note: '早起散步拍照、手沖咖啡',
+        },
+        {
+          id: 'it_demo_5',
+          time: '11:30',
+          category: '美食',
+          location: '餺飥不動 河口湖店',
+          note: '熱呼呼的南瓜餺飥麵',
+        },
+        {
+          id: 'it_demo_6',
+          time: '14:00',
+          category: '景點',
+          location: '新倉山淺間公園',
+          note: '五重塔與富士山經典合照',
+        },
+        {
+          id: 'it_demo_7',
+          time: '17:00',
+          category: '購物',
+          location: '河口湖站前伴手禮店',
+          note: '富士山餅乾與露營紀念徽章',
+        },
+        {
+          id: 'it_demo_8',
+          time: '19:30',
+          category: '其他',
+          location: '富士眺望之湯 ゆらり',
+          note: '泡露天溫泉放鬆一下',
+        },
+      ],
+      '2026-08-16': [
+        {
+          id: 'it_demo_9',
+          time: '09:30',
+          category: '美食',
+          location: '湖畔早餐鬆餅',
+          note: '享用早餐後收拾露營裝備',
+        },
+        {
+          id: 'it_demo_10',
+          time: '11:30',
+          category: '交通',
+          location: '前往成田機場 (NRT)',
+          note: '預留時間辦理報到與逛免稅店',
+        },
+      ],
+    },
+    expenses: [
+      {
+        id: 'exp_demo_1',
+        date: '2026-08-14',
+        type: 'expense',
+        category: '行',
+        title: '高速巴士車票（3人）',
+        amount: 6000,
+        currency: 'JPY',
+        paidBy: meId,
+        splitMode: 'equal',
+        participants: allMembers,
+        createdAt: now - 4000,
+      },
+      {
+        id: 'exp_demo_2',
+        date: '2026-08-14',
+        type: 'expense',
+        category: '住',
+        title: '浩庵露營場營地費',
+        amount: 4500,
+        currency: 'JPY',
+        paidBy: rinId,
+        splitMode: 'equal',
+        participants: allMembers,
+        createdAt: now - 3000,
+      },
+      {
+        id: 'exp_demo_3',
+        date: '2026-08-15',
+        type: 'expense',
+        category: '食',
+        title: '餺飥不動午餐',
+        amount: 3600,
+        currency: 'JPY',
+        paidBy: nadeshikoId,
+        splitMode: 'equal',
+        participants: allMembers,
+        createdAt: now - 2000,
+      },
+      {
+        id: 'exp_demo_4',
+        date: '2026-08-15',
+        type: 'expense',
+        category: '樂',
+        title: '溫泉泡湯券（3人）',
+        amount: 4500,
+        currency: 'JPY',
+        paidBy: meId,
+        splitMode: 'equal',
+        participants: allMembers,
+        createdAt: now - 1000,
+      },
+    ],
+    members: [
+      {
+        id: meId,
+        name: owner?.displayName || '我',
+        uid: owner?.uid ?? null,
+        email: owner?.email ?? null,
+        photoURL: owner?.photoURL ?? null,
+        color: MEMBER_COLORS[0],
+      },
+      {
+        id: rinId,
+        name: '凜',
+        uid: null,
+        color: MEMBER_COLORS[1],
+      },
+      {
+        id: nadeshikoId,
+        name: '撫子',
+        uid: null,
+        color: MEMBER_COLORS[2],
+      },
+    ],
+    memberUids: owner ? [owner.uid] : [],
+    ownerUid: owner?.uid ?? null,
+    inviteCode: generateInviteCode(),
+    createdAt: now,
+    updatedAt: now,
+  };
 }
 
 /**

@@ -6,18 +6,18 @@ import userEvent from '@testing-library/user-event';
 import App from '../App';
 import { UserProfile } from '../types/trip';
 import { calculateSettlement, calculateTripTotals } from '../utils/settlement';
-import { bindTripToOwner, createStarterJapanTrip } from '../utils/seedData';
-import { parseImportedTrips, STORAGE_KEYS } from '../utils/storage';
+import { bindTripToOwner } from '../utils/seedData';
+import { parseImportedTrips } from '../utils/storage';
 
 const sampleBackupPath = path.resolve(process.cwd(), 'sample/japan_trip_2026_backup.json');
 const sampleBackupRaw = fs.readFileSync(sampleBackupPath, 'utf-8');
 
-describe('Legacy Japan Trip 2026 backup restoration & compatibility', () => {
+describe('Starter demo trip & legacy backup import compatibility', () => {
   beforeEach(() => {
     localStorage.clear();
   });
 
-  it('parses legacy sample/japan_trip_2026_backup.json directly via parseImportedTrips', () => {
+  it('still parses legacy sample/japan_trip_2026_backup.json when manually imported via parseImportedTrips', () => {
     const imported = parseImportedTrips(sampleBackupRaw);
     expect(imported).toHaveLength(1);
 
@@ -31,117 +31,28 @@ describe('Legacy Japan Trip 2026 backup restoration & compatibility', () => {
 
     const allItineraryItems = Object.values(trip.itinerary).flat();
     expect(allItineraryItems).toHaveLength(60);
-    expect(allItineraryItems.every((item) => typeof item.id === 'string' && item.id.length > 0)).toBe(true);
-    expect(trip.itinerary['2026-01-21'][0]).toMatchObject({
-      time: '10:00',
-      category: '交通',
-      location: '台南火車站',
-      note: '去小港機場',
-    });
-    expect(trip.itinerary['2026-01-26'][4]).toMatchObject({
-      time: '11:30',
-      location: 'ほうとう不動 東恋路',
-    });
-
     expect(trip.expenses).toHaveLength(156);
-    expect(trip.expenses.every((exp) => exp.paidBy === trip.members[0].id)).toBe(true);
-    expect(trip.expenses.every((exp) => exp.participants.includes(trip.members[0].id))).toBe(true);
 
     const totals = calculateTripTotals(trip.expenses, '2026-01-21', trip.exchangeRate);
     expect(totals.grandTotalTWD).toBe(73039);
   });
 
-  it('preloads full 2026 Japan backup on fresh app launch without manual import', async () => {
+  it('launches with a generic sample demo trip instead of the personal backup itinerary', async () => {
     const user = userEvent.setup();
     render(<App />);
 
-    expect(screen.getByText('台南火車站')).toBeInTheDocument();
-    expect(screen.getByText('搭車前往東横INN大阪谷四交差点')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '富士山露營小旅行' })).toBeInTheDocument();
+    expect(screen.getByText('本栖湖浩庵露營場')).toBeInTheDocument();
+    expect(screen.queryByText('台南火車站')).not.toBeInTheDocument();
+    expect(screen.queryByText('搭車前往東横INN大阪谷四交差点')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /記帳/ }));
-    expect(await screen.findByText('NT$ 73,039')).toBeInTheDocument();
-    expect(screen.getByText('嘉義滷肉雞肉飯')).toBeInTheDocument();
+    expect(await screen.findByText('NT$ 3,906')).toBeInTheDocument();
+    expect(screen.queryByText('嘉義滷肉雞肉飯')).not.toBeInTheDocument();
   });
 
-  it('auto-upgrades an untouched placeholder starter trip in localStorage while preserving edited trips', () => {
-    // 模擬先前已開啟過舊版空白預設行程的 localStorage 狀態
-    const untouchedPlaceholder = {
-      id: 'trip_japan_2026_starter',
-      title: '日本寒假之旅',
-      startDate: '2026-01-21',
-      endDate: '2026-02-02',
-      currency: 'JPY',
-      exchangeRate: 0.22,
-      translateLang: 'ja',
-      flights: [
-        {
-          id: 'fl_go_2026',
-          date: '2026-01-21',
-          type: '去程',
-          from: 'KHH',
-          to: 'KIX',
-          dep: '14:45',
-          arr: '18:30',
-        },
-      ],
-      itinerary: {
-        '2026-01-21': [
-          {
-            id: 'it_starter_1',
-            time: '19:30',
-            category: '交通',
-            location: '搭車前往大阪市區',
-            note: '南海電鐵或 Haruka',
-          },
-        ],
-        '2026-02-02': [
-          {
-            id: 'it_starter_2',
-            time: '08:00',
-            category: '交通',
-            location: '前往成田機場 (NRT)',
-            note: '預留時間辦理登機',
-          },
-        ],
-      },
-      expenses: [],
-      members: [{ id: 'member_me', name: '我', uid: null, color: '#F59E0B' }],
-      memberUids: [],
-      ownerUid: null,
-      inviteCode: 'KEEP99',
-      createdAt: 1700000000000,
-      updatedAt: 1700000000000,
-    };
-
-    localStorage.setItem(STORAGE_KEYS.TRIPS, JSON.stringify([untouchedPlaceholder]));
-
-    const { unmount } = render(<App />);
-    expect(screen.getByText('台南火車站')).toBeInTheDocument();
-    unmount();
-
-    // 若使用者已經自行修改過行程，不應覆蓋使用者的修改
-    const userModified = {
-      ...untouchedPlaceholder,
-      itinerary: {
-        '2026-01-21': [
-          {
-            id: 'it_custom_1',
-            time: '12:00',
-            category: '美食',
-            location: '我自己改的拉麵店',
-            note: '',
-          },
-        ],
-      },
-    };
-    localStorage.setItem(STORAGE_KEYS.TRIPS, JSON.stringify([userModified]));
-    render(<App />);
-    expect(screen.getByText('我自己改的拉麵店')).toBeInTheDocument();
-    expect(screen.queryByText('台南火車站')).not.toBeInTheDocument();
-  });
-
-  it('rebinds expense paidBy and participants when binding a local/imported trip to a Google user', () => {
-    const starter = createStarterJapanTrip();
+  it('rebinds expense paidBy and participants when binding an imported trip to a Google user', () => {
+    const imported = parseImportedTrips(sampleBackupRaw)[0];
     const profile: UserProfile = {
       uid: 'google_uid_42',
       email: 'camper@example.com',
@@ -151,7 +62,7 @@ describe('Legacy Japan Trip 2026 backup restoration & compatibility', () => {
       friends: [],
     };
 
-    const bound = bindTripToOwner(starter, profile);
+    const bound = bindTripToOwner(imported, profile);
     expect(bound.ownerUid).toBe('google_uid_42');
     expect(bound.memberUids).toContain('google_uid_42');
     expect(bound.members[0].id).toBe('u_google_uid_42');

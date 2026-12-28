@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signInWithRedirect, signOut } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+} from 'firebase/auth';
 import { auth, googleProvider, isFirebaseConfigured } from '../services/firebase';
 import {
   addFriendToTripCloud,
@@ -29,23 +35,19 @@ import {
   UserProfile,
 } from '../types/trip';
 import { generateTripDates } from '../utils/date';
+import { formatAuthError, isInAppBrowser } from '../utils/authHelper';
 import {
   bindTripToOwner,
   createNewTrip,
-  createStarterJapanTrip,
+  createStarterDemoTrip,
   CreateTripInput,
   generateId,
   generateInviteCode,
-  upgradeUntouchedStarterTrip,
 } from '../utils/seedData';
 import {
-  hasStarterJapanTrip,
-  isStarterJapanTrip,
-  isStarterTripDismissed,
   loadActiveTripId,
   loadLastDayByTrip,
   loadTripsFromStorage,
-  markStarterTripDismissed,
   saveActiveTripId,
   saveLastDayByTrip,
   saveTripsToStorage,
@@ -63,7 +65,7 @@ interface InitialState {
 
 function getInitialState(): InitialState {
   const storedTrips = loadTripsFromStorage();
-  const trips = storedTrips && storedTrips.length > 0 ? storedTrips : [createStarterJapanTrip()];
+  const trips = storedTrips && storedTrips.length > 0 ? storedTrips : [createStarterDemoTrip()];
   const rememberedId = loadActiveTripId();
   const validTrip = trips.find((t) => t.id === rememberedId) ?? trips[0];
   const lastDayByTrip = loadLastDayByTrip();
@@ -101,11 +103,13 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
   const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([]);
   const [syncStatus, setSyncStatus] = useState<'local' | 'syncing' | 'synced' | 'error'>('local');
   const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
+  const isInAppBrowserEnv = useMemo(() => isInAppBrowser(), []);
 
   // 追蹤尚未被雲端快照確認的行程 ID 與本階段主動刪除的行程 ID，避免 onSnapshot 覆蓋尚未同步的行程
   const unsyncedCloudIdsRef = useRef<Set<string>>(new Set());
   const deletedTripIdsRef = useRef<Set<string>>(new Set());
-  const upgradedCloudIdsRef = useRef<Set<string>>(new Set());
 
   const isCloudMode = Boolean(isFirebaseConfigured && userProfile);
 
@@ -160,12 +164,31 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
     }
   }, []);
 
-  // 監聽 Firebase Auth 狀態
+  // 監聽 Firebase Auth 狀態，並處理手機轉址登入（signInWithRedirect）回來的結果
   useEffect(() => {
     if (!isFirebaseConfigured || !auth) {
       setAuthReady(true);
       return;
     }
+
+    getRedirectResult(auth)
+      .then((result) => {
+        if (result?.user) {
+          setAuthError(null);
+          onToast('Google 登入成功 △', 'success');
+        }
+      })
+      .catch((err: unknown) => {
+        const code = (err as { code?: string })?.code;
+        if (code === 'auth/operation-not-supported-in-this-environment') {
+          return;
+        }
+        console.error('[Firebase Redirect Auth Error]', err);
+        const formatted = formatAuthError(err);
+        setAuthError(formatted.message);
+        onToast(formatted.message, 'error');
+      });
+
     const unsub = onAuthStateChanged(auth, async (user) => {
       if (!user) {
         setUserProfile(null);
@@ -177,13 +200,16 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
       }
       try {
         setSyncStatus('syncing');
+        setAuthError(null);
         const profile = await ensureUserProfile(user);
         setUserProfile(profile);
         setSyncStatus('synced');
       } catch (err) {
         console.error(err);
         setSyncStatus('error');
-        onToast('無法載入雲端帳號資料', 'error');
+        const msg = '無法載入雲端帳號資料，請檢查網路或 Firestore 權限設定';
+        setAuthError(msg);
+        onToast(msg, 'error');
       } finally {
         setAuthReady(true);
       }
@@ -208,17 +234,7 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
     const unsubTrips = subscribeUserTrips(
       uid,
       (cloudTrips) => {
-        const normalizedCloudTrips = cloudTrips.map((ct) => {
-          const res = upgradeUntouchedStarterTrip(ct);
-          if (res.upgraded && !upgradedCloudIdsRef.current.has(ct.id)) {
-            upgradedCloudIdsRef.current.add(ct.id);
-            unsyncedCloudIdsRef.current.add(res.trip.id);
-            void saveCloudTrip(res.trip).catch(() => {});
-          }
-          return res.trip;
-        });
-
-        const cloudIds = new Set(normalizedCloudTrips.map((t) => t.id));
+        const cloudIds = new Set(cloudTrips.map((t) => t.id));
         cloudIds.forEach((id) => unsyncedCloudIdsRef.current.delete(id));
 
         setTrips((prev) => {
@@ -229,20 +245,17 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
               (isPureLocalTrip(p) || unsyncedCloudIdsRef.current.has(p.id))
           );
 
-          const merged = [...normalizedCloudTrips, ...preservedLocal];
-          if (!isStarterTripDismissed() && !hasStarterJapanTrip(merged)) {
-            merged.push(createStarterJapanTrip());
-          }
+          const merged = [...cloudTrips, ...preservedLocal];
           return merged.length > 0 ? merged : prev;
         });
 
         setActiveTripId((prev) => {
-          if (normalizedCloudTrips.some((t) => t.id === prev)) return prev;
+          if (cloudTrips.some((t) => t.id === prev)) return prev;
           const remembered = loadActiveTripId();
           if (remembered) return remembered;
           if (
             userProfile.lastActiveTripId &&
-            normalizedCloudTrips.some((t) => t.id === userProfile.lastActiveTripId)
+            cloudTrips.some((t) => t.id === userProfile.lastActiveTripId)
           ) {
             return userProfile.lastActiveTripId;
           }
@@ -462,9 +475,6 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
 
       deletedTripIdsRef.current.add(tripId);
       unsyncedCloudIdsRef.current.delete(tripId);
-      if (isStarterJapanTrip(target)) {
-        markStarterTripDismissed();
-      }
 
       const remaining = trips.filter((t) => t.id !== tripId);
       setTrips(remaining);
@@ -750,32 +760,71 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
 
   // ---------- 帳號與好友操作 ----------
 
+  const signInWithGoogleRedirect = useCallback(async () => {
+    if (!isFirebaseConfigured || !auth || !googleProvider) {
+      onToast('目前無法連線至 Google 登入服務，請稍後再試', 'info');
+      return;
+    }
+    if (isInAppBrowser()) {
+      const msg =
+        '偵測到正在 App 內建瀏覽器（如 LINE / IG / FB）開啟，Google 會封鎖登入。請點選單改用 Safari 或 Chrome 開啟此網址！';
+      setAuthError(msg);
+      onToast(msg, 'error');
+      return;
+    }
+    setAuthError(null);
+    setIsSigningIn(true);
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (err: unknown) {
+      console.error('[Firebase Redirect Sign-In Error]', err);
+      const formatted = formatAuthError(err);
+      setAuthError(formatted.message);
+      onToast(formatted.message, 'error');
+      setIsSigningIn(false);
+    }
+  }, [onToast]);
+
   const signInWithGoogle = useCallback(async () => {
     if (!isFirebaseConfigured || !auth || !googleProvider) {
       onToast('目前無法連線至 Google 登入服務，請稍後再試', 'info');
       return;
     }
+    if (isSigningIn) return;
+    if (isInAppBrowser()) {
+      const msg =
+        '偵測到正在 App 內建瀏覽器（如 LINE / IG / FB）開啟，Google 會封鎖登入。請點選單改用 Safari 或 Chrome 開啟此網址！';
+      setAuthError(msg);
+      onToast(msg, 'error');
+      return;
+    }
+    setAuthError(null);
+    setIsSigningIn(true);
     try {
       await signInWithPopup(auth, googleProvider);
       onToast('Google 登入成功 △', 'success');
     } catch (err: unknown) {
-      const code = (err as { code?: string })?.code;
-      if (code === 'auth/popup-blocked') {
-        await signInWithRedirect(auth, googleProvider);
-        return;
+      const formatted = formatAuthError(err);
+      if (formatted.shouldFallbackToRedirect) {
+        onToast(formatted.message, 'info');
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr: unknown) {
+          console.error('[Firebase Redirect Fallback Error]', redirectErr);
+          const redirectFormatted = formatAuthError(redirectErr);
+          setAuthError(redirectFormatted.message);
+          onToast(redirectFormatted.message, 'error');
+          return;
+        }
       }
-      if (code === 'auth/operation-not-allowed') {
-        onToast('Google 登入功能尚未開啟，請確認後台設定', 'error');
-        return;
-      }
-      if (code === 'auth/unauthorized-domain') {
-        onToast('目前網址尚未加入 Google 登入授權網域', 'error');
-        return;
-      }
-      console.error(err);
-      onToast('Google 登入取消或失敗', 'error');
+      console.error('[Firebase Sign-In Error]', err);
+      setAuthError(formatted.message);
+      onToast(formatted.message, 'error');
+    } finally {
+      setIsSigningIn(false);
     }
-  }, [onToast]);
+  }, [isSigningIn, onToast]);
 
   const signOutGoogle = useCallback(async () => {
     if (!auth) return;
@@ -882,6 +931,10 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
     syncStatus,
     pendingJoinCode,
     clearPendingJoinCode: () => setPendingJoinCode(null),
+    authError,
+    clearAuthError: () => setAuthError(null),
+    isSigningIn,
+    isInAppBrowserEnv,
     // 行程操作
     selectTrip,
     selectDate,
@@ -907,6 +960,7 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
     removeMember,
     addFriendMemberToTrip,
     signInWithGoogle,
+    signInWithGoogleRedirect,
     signOutGoogle,
     uploadLocalTripsToCloud,
     sendFriendRequestByQuery,

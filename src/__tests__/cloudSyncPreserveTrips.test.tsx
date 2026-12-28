@@ -39,6 +39,7 @@ vi.mock('firebase/auth', async (importOriginal) => {
   const actual = await importOriginal<typeof import('firebase/auth')>();
   return {
     ...actual,
+    getRedirectResult: vi.fn(async () => null),
     onAuthStateChanged: (_auth: unknown, cb: (user: unknown) => void) => {
       cb({
         uid: fakeCloudState.profile.uid,
@@ -97,9 +98,9 @@ describe('Creating a new trip preserves all previous trips across local and clou
     const user = userEvent.setup();
     render(<App />);
 
-    // 確認一開始有完整「日本寒假之旅」與「台南火車站」
-    expect(screen.getByRole('heading', { name: '日本寒假之旅' })).toBeInTheDocument();
-    expect(screen.getByText('台南火車站')).toBeInTheDocument();
+    // 確認一開始有範例行程「富士山露營小旅行」與「本栖湖浩庵露營場」
+    expect(screen.getByRole('heading', { name: '富士山露營小旅行' })).toBeInTheDocument();
+    expect(screen.getByText('本栖湖浩庵露營場')).toBeInTheDocument();
 
     // 點擊頂部標題打開行程清單 -> 新增行程「1」
     await user.click(screen.getByRole('button', { name: '切換或管理行程' }));
@@ -112,22 +113,20 @@ describe('Creating a new trip preserves all previous trips across local and clou
     // 建立後自動切換至新行程「1」
     expect(screen.getByRole('heading', { name: '1' })).toBeInTheDocument();
 
-    // 重新打開「我的行程清單」，原本的「日本寒假之旅」必須還在！
+    // 重新打開「我的行程清單」，原本的「富士山露營小旅行」必須還在！
     await user.click(screen.getByRole('button', { name: '切換或管理行程' }));
     const switcher2 = screen.getByRole('dialog', { name: '我的行程清單' });
     expect(within(switcher2).getByText('1')).toBeInTheDocument();
-    expect(within(switcher2).getByText('日本寒假之旅')).toBeInTheDocument();
+    expect(within(switcher2).getByText('富士山露營小旅行')).toBeInTheDocument();
 
-    // 點回「日本寒假之旅」，確認原本 60 筆行程資料完好無損
-    await user.click(within(switcher2).getByText('日本寒假之旅'));
-    expect(screen.getByRole('heading', { name: '日本寒假之旅', level: 1 })).toBeInTheDocument();
-    expect(screen.getByText('台南火車站')).toBeInTheDocument();
+    // 點回「富士山露營小旅行」，確認原本行程資料完好無損
+    await user.click(within(switcher2).getByText('富士山露營小旅行'));
+    expect(screen.getByRole('heading', { name: '富士山露營小旅行', level: 1 })).toBeInTheDocument();
+    expect(screen.getByText('本栖湖浩庵露營場')).toBeInTheDocument();
   });
 
-  it('recovers starter backup trip if it was previously wiped without explicit deletion, and respects explicit user deletion', async () => {
+  it('does not inject the old personal backup trip when user already has saved trips', async () => {
     const user = userEvent.setup();
-
-    // 模擬目前使用者瀏覽器已被覆蓋成只剩「1」一趟行程的狀態（但使用者並未主動刪除日本寒假之旅）
     const onlyTripOne = createNewTrip(
       {
         title: '1',
@@ -141,25 +140,11 @@ describe('Creating a new trip preserves all previous trips across local and clou
     localStorage.setItem(STORAGE_KEYS.TRIPS, JSON.stringify([onlyTripOne]));
     localStorage.setItem(STORAGE_KEYS.ACTIVE_TRIP_ID, onlyTripOne.id);
 
-    const { unmount } = render(<App />);
-
-    // 打開行程清單確認「日本寒假之旅」已自動救回
-    await user.click(screen.getByRole('button', { name: '切換或管理行程' }));
-    const switcher = screen.getByRole('dialog', { name: '我的行程清單' });
-    expect(within(switcher).getByText('1')).toBeInTheDocument();
-    expect(within(switcher).getByText('日本寒假之旅')).toBeInTheDocument();
-
-    // 若使用者主動點擊垃圾桶刪除「日本寒假之旅」，重開後不應再自動冒出來
-    const japanCard = within(switcher).getByText('日本寒假之旅').closest('div.rounded-2xl')!;
-    await user.click(within(japanCard as HTMLElement).getByRole('button', { name: '刪除行程' }));
-    await user.click(screen.getByRole('button', { name: '確認移除' }));
-
-    unmount();
     render(<App />);
 
     await user.click(screen.getByRole('button', { name: '切換或管理行程' }));
-    const switcherAfterDelete = screen.getByRole('dialog', { name: '我的行程清單' });
-    expect(within(switcherAfterDelete).getByText('1')).toBeInTheDocument();
-    expect(within(switcherAfterDelete).queryByText('日本寒假之旅')).not.toBeInTheDocument();
+    const switcher = screen.getByRole('dialog', { name: '我的行程清單' });
+    expect(within(switcher).getByText('1')).toBeInTheDocument();
+    expect(within(switcher).queryByText('日本寒假之旅')).not.toBeInTheDocument();
   });
 });

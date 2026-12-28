@@ -111,12 +111,17 @@ export default function App() {
                 friends={store.friends}
                 friendRequests={store.friendRequests}
                 pendingJoinCode={store.pendingJoinCode}
+                authError={store.authError}
+                isSigningIn={store.isSigningIn}
+                isInAppBrowserEnv={store.isInAppBrowserEnv}
+                onClearAuthError={store.clearAuthError}
                 onClearPendingJoinCode={store.clearPendingJoinCode}
                 onAddVirtualMember={store.addVirtualMember}
                 onUpdateMemberName={store.updateMemberName}
                 onRemoveMember={store.removeMember}
                 onAddFriendToTrip={store.addFriendMemberToTrip}
                 onSignInGoogle={store.signInWithGoogle}
+                onSignInGoogleRedirect={store.signInWithGoogleRedirect}
                 onSignOutGoogle={store.signOutGoogle}
                 onUploadLocalTrips={store.uploadLocalTripsToCloud}
                 onSendFriendRequest={store.sendFriendRequestByQuery}

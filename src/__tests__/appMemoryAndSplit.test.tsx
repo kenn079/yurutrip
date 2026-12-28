@@ -12,8 +12,8 @@ describe('App active-trip memory and split-bill flow', () => {
     const user = userEvent.setup();
     const { unmount } = render(<App />);
 
-    // 1. 直接進入預設行程，不先顯示行程清單
-    expect(screen.getByRole('heading', { name: '日本寒假之旅' })).toBeInTheDocument();
+    // 1. 直接進入預設範例行程，不先顯示行程清單
+    expect(screen.getByRole('heading', { name: '富士山露營小旅行' })).toBeInTheDocument();
     expect(screen.getByText('Day 1')).toBeInTheDocument();
 
     // 2. 點擊標題切換行程 -> 新增第二趟行程「北海道露營團」

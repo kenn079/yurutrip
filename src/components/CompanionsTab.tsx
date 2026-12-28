@@ -8,12 +8,17 @@ interface CompanionsTabProps {
   friends: UserProfile[];
   friendRequests: FriendRequest[];
   pendingJoinCode: string | null;
+  authError: string | null;
+  isSigningIn: boolean;
+  isInAppBrowserEnv: boolean;
+  onClearAuthError: () => void;
   onClearPendingJoinCode: () => void;
   onAddVirtualMember: (name: string) => void;
   onUpdateMemberName: (memberId: string, name: string) => void;
   onRemoveMember: (memberId: string) => void;
   onAddFriendToTrip: (friend: UserProfile) => void;
   onSignInGoogle: () => void;
+  onSignInGoogleRedirect: () => void;
   onSignOutGoogle: () => void;
   onUploadLocalTrips: () => void;
   onSendFriendRequest: (query: string) => Promise<boolean>;
@@ -29,12 +34,17 @@ export function CompanionsTab({
   friends,
   friendRequests,
   pendingJoinCode,
+  authError,
+  isSigningIn,
+  isInAppBrowserEnv,
+  onClearAuthError,
   onClearPendingJoinCode,
   onAddVirtualMember,
   onUpdateMemberName,
   onRemoveMember,
   onAddFriendToTrip,
   onSignInGoogle,
+  onSignInGoogleRedirect,
   onSignOutGoogle,
   onUploadLocalTrips,
   onSendFriendRequest,
@@ -182,15 +192,56 @@ export function CompanionsTab({
             <p className="text-xs text-slate-500 leading-relaxed">
               登入 Google 帳號即可跨手機即時同步行程、加旅伴好友，並邀請大家一起編輯與分帳 △
             </p>
+
+            {isInAppBrowserEnv && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-800 space-y-2">
+                <p className="font-bold leading-relaxed">
+                  <i className="fa-solid fa-triangle-exclamation mr-1.5 text-amber-500" />
+                  偵測到正在 App 內建瀏覽器（LINE / IG / FB 等）開啟，Google 會封鎖登入。請改用 Safari 或 Chrome 開啟！
+                </p>
+                <button
+                  type="button"
+                  onClick={() => handleCopyText(window.location.href, '網址')}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-700 font-bold text-[11px]"
+                >
+                  <i className="fa-regular fa-copy mr-1" /> 複製網址去瀏覽器開
+                </button>
+              </div>
+            )}
+
+            {authError && (
+              <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-xs text-red-700 flex items-start justify-between gap-2">
+                <p className="leading-relaxed font-medium break-words flex-1">{authError}</p>
+                <button
+                  type="button"
+                  onClick={onClearAuthError}
+                  aria-label="關閉錯誤訊息"
+                  className="text-red-400 hover:text-red-600 flex-none px-1"
+                >
+                  <i className="fa-solid fa-times" />
+                </button>
+              </div>
+            )}
+
             <button
               type="button"
+              disabled={isSigningIn}
               onClick={onSignInGoogle}
-              className="w-full py-3.5 rounded-xl bg-rinBlue text-white font-bold text-sm shadow-md shadow-blue-200 hover:bg-blue-600 active:scale-[0.98] flex items-center justify-center gap-2.5 transition-all"
+              className="w-full py-3.5 rounded-xl bg-rinBlue text-white font-bold text-sm shadow-md shadow-blue-200 hover:bg-blue-600 active:scale-[0.98] disabled:opacity-60 flex items-center justify-center gap-2.5 transition-all"
             >
               <span className="w-6 h-6 rounded-full bg-white text-blue-500 flex items-center justify-center text-xs shadow-sm">
-                <i className="fa-brands fa-google" />
+                <i className={isSigningIn ? 'fa-solid fa-spinner fa-spin' : 'fa-brands fa-google'} />
               </span>
-              使用 Google 帳號登入
+              {isSigningIn ? '正在開啟登入…' : '使用 Google 帳號登入'}
+            </button>
+
+            <button
+              type="button"
+              disabled={isSigningIn}
+              onClick={onSignInGoogleRedirect}
+              className="w-full text-[11px] font-bold text-slate-400 hover:text-blue-500 py-1 transition-colors"
+            >
+              彈出視窗沒反應？點此改用轉址方式登入
             </button>
           </div>
         )}

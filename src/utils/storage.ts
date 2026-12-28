@@ -1,45 +1,11 @@
 import { Trip } from '../types/trip';
-import {
-  convertLegacyBackupToTrip,
-  createStarterJapanTrip,
-  upgradeUntouchedStarterTrip,
-} from './seedData';
+import { convertLegacyBackupToTrip } from './seedData';
 
 export const STORAGE_KEYS = {
   TRIPS: 'yuru_camp_trips_v1',
   ACTIVE_TRIP_ID: 'yuru_camp_active_trip_id',
   LAST_DAY_BY_TRIP: 'yuru_camp_last_day_by_trip',
-  STARTER_DISMISSED: 'yuru_camp_starter_dismissed_v1',
 } as const;
-
-export function isStarterTripDismissed(): boolean {
-  try {
-    return localStorage.getItem(STORAGE_KEYS.STARTER_DISMISSED) === '1';
-  } catch {
-    return false;
-  }
-}
-
-export function markStarterTripDismissed(): void {
-  try {
-    localStorage.setItem(STORAGE_KEYS.STARTER_DISMISSED, '1');
-  } catch {
-    // ignore
-  }
-}
-
-export function isStarterJapanTrip(trip: Trip): boolean {
-  return (
-    trip.id === 'trip_japan_2026_starter' ||
-    (trip.title === '日本寒假之旅' &&
-      trip.startDate === '2026-01-21' &&
-      trip.endDate === '2026-02-02')
-  );
-}
-
-export function hasStarterJapanTrip(trips: Trip[]): boolean {
-  return trips.some(isStarterJapanTrip);
-}
 
 export function loadTripsFromStorage(): Trip[] | null {
   try {
@@ -47,24 +13,7 @@ export function loadTripsFromStorage(): Trip[] | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) return null;
-
-    let anyChanged = false;
-    const trips = (parsed as Trip[]).map((item) => {
-      const res = upgradeUntouchedStarterTrip(item);
-      if (res.upgraded) anyChanged = true;
-      return res.trip;
-    });
-
-    // 若使用者未曾主動刪除預設的「日本寒假之旅」（例如先前遭雲端快照覆蓋），自動補回
-    if (!isStarterTripDismissed() && !hasStarterJapanTrip(trips)) {
-      trips.push(createStarterJapanTrip());
-      anyChanged = true;
-    }
-
-    if (anyChanged) {
-      saveTripsToStorage(trips);
-    }
-    return trips;
+    return parsed as Trip[];
   } catch {
     return null;
   }
@@ -128,7 +77,7 @@ export function exportTripsToJson(trips: Trip[]): string {
 export function parseImportedTrips(jsonText: string): Trip[] {
   const parsed = JSON.parse(jsonText);
 
-  // 相容舊版單行程備份檔（例如 sample/japan_trip_2026_backup.json）
+  // 相容舊版單行程備份檔（{ tripData: { itinerary, expenses }, rate }）
   const legacyTrip = convertLegacyBackupToTrip(parsed);
   if (legacyTrip) {
     return [legacyTrip];
