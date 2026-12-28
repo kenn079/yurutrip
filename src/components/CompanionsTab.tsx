@@ -314,6 +314,24 @@ export function CompanionsTab({
           </p>
         ) : (
           <>
+            {userProfile && (
+              <div className="flex items-center justify-between bg-amber-50 border border-orange-200 rounded-xl px-3 py-2">
+                <div>
+                  <p className="text-[10px] font-bold text-orange-400">我的好友代碼</p>
+                  <p className="text-sm font-black font-mono text-orange-600 tracking-wider">
+                    {userProfile.friendCode}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopyText(userProfile.friendCode, '好友代碼')}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-orange-200 text-orange-500 text-xs font-bold hover:bg-orange-50 transition-colors"
+                >
+                  複製
+                </button>
+              </div>
+            )}
+
             <form onSubmit={handleSendFriend} className="flex gap-2">
               <input
                 type="text"

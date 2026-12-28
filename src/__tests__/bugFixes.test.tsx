@@ -466,9 +466,9 @@ describe('YuruTrip bug-fix regression tests', () => {
     expect(pill.style.transform).toBe('translateX(200%)');
   });
 
-  it('removes Google sign-in section from CompanionsTab', () => {
+  it('removes Google sign-in section from CompanionsTab and shows compact friend code when signed in', () => {
     const trip = createStarterDemoTrip();
-    render(
+    const { rerender } = render(
       <CompanionsTab
         trip={trip}
         isCloudMode={false}
@@ -491,6 +491,39 @@ describe('YuruTrip bug-fix regression tests', () => {
     expect(screen.queryByText('Google 帳號與同步')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /使用 Google 帳號登入/ })).not.toBeInTheDocument();
     expect(screen.getByText(/於「行程設定」登入 Google 帳號後/)).toBeInTheDocument();
+
+    const profile: UserProfile = {
+      uid: 'u_friend_code',
+      email: 'camp@example.com',
+      displayName: '露營玩家',
+      photoURL: '',
+      friendCode: 'CAMP-8888',
+      friends: [],
+    };
+    rerender(
+      <CompanionsTab
+        trip={trip}
+        isCloudMode
+        userProfile={profile}
+        friends={[]}
+        friendRequests={[]}
+        pendingJoinCode={null}
+        onClearPendingJoinCode={vi.fn()}
+        onAddVirtualMember={vi.fn()}
+        onUpdateMemberName={vi.fn()}
+        onRemoveMember={vi.fn()}
+        onAddFriendToTrip={vi.fn()}
+        onSendFriendRequest={vi.fn(async () => false)}
+        onRespondFriendRequest={vi.fn()}
+        onJoinByInviteCode={vi.fn(async () => null)}
+        onToast={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByText('Google 帳號與同步')).not.toBeInTheDocument();
+    expect(screen.getByText('我的好友代碼')).toBeInTheDocument();
+    expect(screen.getByText('CAMP-8888')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '複製' })).toBeInTheDocument();
   });
 
   it('shows compact Google 登入 button when signed out and logged-in icon button when signed in inside TripFormModal edit mode', async () => {
