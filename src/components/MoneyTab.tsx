@@ -1,0 +1,760 @@
+import { useEffect, useMemo, useState } from 'react';
+import { motion } from 'framer-motion';
+import {
+  CurrencyCode,
+  EXPENSE_CATEGORIES,
+  ExpenseCategory,
+  ExpenseRecord,
+  getCurrencySymbol,
+  getExpenseEmoji,
+  Trip,
+} from '../types/trip';
+import { formatShortDate } from '../utils/date';
+import {
+  calculateSettlement,
+  calculateTripTotals,
+  formatSettlementShareText,
+  toTWD,
+} from '../utils/settlement';
+
+interface MoneyTabProps {
+  trip: Trip;
+  selectedDate: string;
+  onUpdateExchangeRate: (rate: number) => void;
+  onSaveExpense: (expense: Omit<ExpenseRecord, 'id' | 'createdAt'> & { id?: string }) => void;
+  onDeleteExpense: (expenseId: string) => void;
+  onMarkTransferSettled: (fromId: string, toId: string, amountTWD: number) => void;
+  onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
+}
+
+export function MoneyTab({
+  trip,
+  selectedDate,
+  onUpdateExchangeRate,
+  onSaveExpense,
+  onDeleteExpense,
+  onMarkTransferSettled,
+  onToast,
+}: MoneyTabProps) {
+  const [subTab, setSubTab] = useState<'records' | 'settlement'>('records');
+  const [listFilter, setListFilter] = useState<'day' | 'all'>('day');
+
+  // 記帳表單狀態
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [category, setCategory] = useState<ExpenseCategory>('食');
+  const [title, setTitle] = useState('');
+  const [amountStr, setAmountStr] = useState('');
+  const [currency, setCurrency] = useState<CurrencyCode>(trip.currency);
+  const [paidBy, setPaidBy] = useState<string>(trip.members[0]?.id ?? '');
+  const [splitMode, setSplitMode] = useState<'equal' | 'custom'>('equal');
+  const [participants, setParticipants] = useState<string[]>(() => trip.members.map((m) => m.id));
+  const [customSplits, setCustomSplits] = useState<Record<string, string>>({});
+
+  // 當切換行程或成員變動時，確保預設付款人/分攤人有效
+  useEffect(() => {
+    setCurrency(trip.currency);
+    setEditingId(null);
+    setPaidBy(trip.members[0]?.id ?? '');
+    setParticipants(trip.members.map((m) => m.id));
+    setCustomSplits({});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trip.id, trip.currency]);
+
+  useEffect(() => {
+    const ids = new Set(trip.members.map((m) => m.id));
+    if (!ids.has(paidBy) && trip.members[0]) {
+      setPaidBy(trip.members[0].id);
+    }
+    setParticipants((prev) => {
+      const valid = prev.filter((id) => ids.has(id));
+      return valid.length > 0 ? valid : trip.members.map((m) => m.id);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trip.members.length]);
+
+  const totals = useMemo(
+    () => calculateTripTotals(trip.expenses, selectedDate, trip.exchangeRate),
+    [trip.expenses, selectedDate, trip.exchangeRate]
+  );
+
+  const settlement = useMemo(
+    () => calculateSettlement(trip.expenses, trip.members, trip.exchangeRate),
+    [trip.expenses, trip.members, trip.exchangeRate]
+  );
+
+  const memberById = (id: string) => trip.members.find((m) => m.id === id);
+
+  const visibleExpenses = useMemo(() => {
+    const base =
+      listFilter === 'day'
+        ? trip.expenses.filter((e) => e.date === selectedDate)
+        : trip.expenses;
+    return [...base].sort((a, b) => b.createdAt - a.createdAt);
+  }, [trip.expenses, listFilter, selectedDate]);
+
+  const numericAmount = Number(amountStr) || 0;
+
+  const customTotal = useMemo(() => {
+    return Object.values(customSplits).reduce((sum, v) => sum + (Number(v) || 0), 0);
+  }, [customSplits]);
+
+  const toggleParticipant = (memberId: string) => {
+    setParticipants((prev) => {
+      if (prev.includes(memberId)) {
+        if (prev.length === 1) return prev; // 至少保留一人
+        return prev.filter((id) => id !== memberId);
+      }
+      return [...prev, memberId];
+    });
+  };
+
+  const resetForm = () => {
+    setEditingId(null);
+    setCategory('食');
+    setTitle('');
+    setAmountStr('');
+    setCurrency(trip.currency);
+    setPaidBy(trip.members[0]?.id ?? '');
+    setSplitMode('equal');
+    setParticipants(trip.members.map((m) => m.id));
+    setCustomSplits({});
+  };
+
+  const startEditExpense = (exp: ExpenseRecord) => {
+    if (exp.type === 'settlement') return;
+    setEditingId(exp.id);
+    setCategory(exp.category);
+    setTitle(exp.title);
+    setAmountStr(String(exp.amount));
+    setCurrency(exp.currency);
+    setPaidBy(exp.paidBy);
+    setSplitMode(exp.splitMode);
+    setParticipants(exp.participants);
+    const nextCustom: Record<string, string> = {};
+    if (exp.customSplits) {
+      Object.entries(exp.customSplits).forEach(([k, v]) => {
+        nextCustom[k] = String(v);
+      });
+    }
+    setCustomSplits(nextCustom);
+    setSubTab('records');
+  };
+
+  const handleSubmitExpense = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || numericAmount <= 0 || !paidBy) return;
+
+    let finalParticipants = participants;
+    let finalCustomSplits: Record<string, number> | undefined = undefined;
+
+    if (splitMode === 'custom') {
+      const parsedMap: Record<string, number> = {};
+      Object.entries(customSplits).forEach(([mid, str]) => {
+        const val = Number(str);
+        if (val > 0) parsedMap[mid] = val;
+      });
+      const sum = Object.values(parsedMap).reduce((a, b) => a + b, 0);
+      if (Math.abs(sum - numericAmount) > 0.01) {
+        onToast(`自訂分攤總和 (${sum}) 需等於支出金額 (${numericAmount})`, 'error');
+        return;
+      }
+      finalCustomSplits = parsedMap;
+      finalParticipants = Object.keys(parsedMap);
+    }
+
+    onSaveExpense({
+      id: editingId ?? undefined,
+      date: editingId
+        ? trip.expenses.find((x) => x.id === editingId)?.date ?? selectedDate
+        : selectedDate,
+      type: 'expense',
+      category,
+      title: title.trim(),
+      amount: numericAmount,
+      currency,
+      paidBy,
+      splitMode,
+      participants: finalParticipants,
+      customSplits: finalCustomSplits,
+    });
+    resetForm();
+  };
+
+  const handleCopySettlement = async () => {
+    const text = formatSettlementShareText(
+      trip.title,
+      totals.grandTotalTWD,
+      settlement.transfers,
+      trip.members
+    );
+    try {
+      await navigator.clipboard.writeText(text);
+      onToast('已複製結算明細，可直接貼到 LINE！', 'success');
+    } catch {
+      onToast('複製失敗，請手動選取複製', 'error');
+    }
+  };
+
+  const currencySymbol = getCurrencySymbol(currency);
+  const equalPerPerson =
+    participants.length > 0 ? numericAmount / participants.length : numericAmount;
+
+  return (
+    <div className="p-4 pb-24 max-w-lg mx-auto w-full">
+      {/* 總支出卡片（還原 sample/index.html 漸層橘卡） */}
+      <div className="bg-gradient-to-br from-orange-50 to-amber-50 border-2 border-orange-200 rounded-2xl p-5 shadow-lg shadow-orange-100/50 mb-4 relative overflow-hidden">
+        <div className="flex justify-between items-start relative z-10 gap-2">
+          <div>
+            <p className="text-xs text-slate-500 font-bold mb-1 flex items-center">
+              <i className="fa-solid fa-wallet mr-2 text-orange-400" />
+              全旅程總支出
+            </p>
+            <h2 className="text-3xl font-black tracking-tight text-orange-500 drop-shadow-sm">
+              NT$ {totals.grandTotalTWD.toLocaleString()}
+            </h2>
+          </div>
+          <div className="text-right">
+            <p className="text-xs text-slate-400 font-bold mb-1">本日合計</p>
+            <p className="text-xl font-black text-slate-700">
+              NT$ {totals.dailyTotalTWD.toLocaleString()}
+            </p>
+          </div>
+        </div>
+
+        {trip.currency !== 'TWD' && (
+          <div className="mt-4 pt-3 border-t border-orange-200/50 flex items-center gap-3 text-xs">
+            <span className="text-slate-400 font-bold">匯率設定</span>
+            <div className="flex items-center bg-white rounded-full px-3 py-1 border border-orange-100 shadow-sm">
+              <span className="mr-2 text-slate-400 font-mono">1 {trip.currency} =</span>
+              <input
+                type="number"
+                value={trip.exchangeRate}
+                step="any"
+                min="0.0001"
+                onChange={(e) => onUpdateExchangeRate(Number(e.target.value))}
+                className="w-16 bg-transparent text-orange-500 font-black text-center outline-none border-b border-transparent focus:border-orange-300"
+              />
+              <span className="ml-2 text-slate-400 font-mono">TWD</span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 子分頁切換：記帳明細 / 分帳結算 */}
+      <div className="bg-white/90 p-1 rounded-2xl border-2 border-orange-100 shadow-sm flex gap-1 mb-5">
+        <button
+          type="button"
+          onClick={() => setSubTab('records')}
+          className={`flex-1 py-2.5 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
+            subTab === 'records'
+              ? 'bg-orange-400 text-white shadow-sm'
+              : 'text-slate-400 hover:text-orange-400'
+          }`}
+        >
+          <i className="fa-solid fa-pen-nib" /> 記帳明細
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('settlement')}
+          className={`flex-1 py-2.5 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
+            subTab === 'settlement'
+              ? 'bg-rinBlue text-white shadow-sm'
+              : 'text-slate-400 hover:text-blue-400'
+          }`}
+        >
+          <i className="fa-solid fa-scale-balanced" /> 分帳結算
+          {settlement.transfers.length > 0 && (
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                subTab === 'settlement'
+                  ? 'bg-white/25 text-white'
+                  : 'bg-orange-100 text-orange-500'
+              }`}
+            >
+              {settlement.transfers.length}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {subTab === 'records' ? (
+        <motion.div
+          key="records"
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.2 }}
+        >
+          {/* 記一筆 / 編輯支出表單 */}
+          <form
+            onSubmit={handleSubmitExpense}
+            className="bg-white p-5 rounded-2xl shadow-sm space-y-3.5 mb-5 border-2 border-orange-100"
+          >
+            <div className="flex justify-between items-center">
+              <h3 className="text-sm font-bold text-slate-700 flex items-center">
+                <i className="fa-solid fa-pen-nib mr-2 text-orange-400" />
+                {editingId ? '編輯支出' : '記一筆'}
+              </h3>
+              {editingId && (
+                <button
+                  type="button"
+                  onClick={resetForm}
+                  className="text-xs text-slate-400 hover:text-slate-600 font-bold"
+                >
+                  取消編輯
+                </button>
+              )}
+            </div>
+
+            <div className="flex gap-2">
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as ExpenseCategory)}
+                className="bg-orange-50 rounded-xl text-sm px-3 py-2.5 outline-none border-2 border-transparent focus:border-orange-200 text-slate-700 font-bold"
+              >
+                {EXPENSE_CATEGORIES.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.value}
+                  </option>
+                ))}
+              </select>
+              <input
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                type="text"
+                placeholder="品項名稱（例如：章魚燒、車票）"
+                className="flex-1 bg-slate-50 p-2.5 rounded-xl text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-colors"
+              />
+            </div>
+
+            <div className="flex gap-2">
+              {trip.currency !== 'TWD' && (
+                <div className="flex bg-slate-50 rounded-xl p-1 gap-1 border border-slate-100 flex-none">
+                  <button
+                    type="button"
+                    onClick={() => setCurrency(trip.currency)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                      currency === trip.currency
+                        ? 'bg-white shadow-sm text-blue-600 border border-blue-100'
+                        : 'text-slate-400 hover:text-slate-600'
+                    }`}
+                  >
+                    {trip.currency}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCurrency('TWD')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                      currency === 'TWD'
+                        ? 'bg-white shadow-sm text-green-600 border border-green-100'
+                        : 'text-slate-400 hover:text-slate-600'
+                    }`}
+                  >
+                    TWD
+                  </button>
+                </div>
+              )}
+              <input
+                value={amountStr}
+                onChange={(e) => setAmountStr(e.target.value)}
+                type="number"
+                step="any"
+                min="0"
+                placeholder={`金額 (${currencySymbol})`}
+                className="flex-1 bg-slate-50 p-2.5 rounded-xl text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-colors font-mono"
+              />
+            </div>
+
+            {/* 誰先付（付款人） */}
+            <div className="pt-1">
+              <p className="text-[11px] font-bold text-slate-400 mb-1.5">誰先付錢</p>
+              <div className="flex flex-wrap gap-1.5">
+                {trip.members.map((m) => {
+                  const selected = paidBy === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setPaidBy(m.id)}
+                      className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-all flex items-center gap-1.5 ${
+                        selected
+                          ? 'bg-orange-400 text-white border-orange-400 shadow-sm'
+                          : 'bg-slate-50 text-slate-500 border-slate-200 hover:border-orange-200'
+                      }`}
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full border border-white/60"
+                        style={{ backgroundColor: m.color }}
+                      />
+                      {m.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 誰分攤 */}
+            <div className="pt-1">
+              <div className="flex justify-between items-center mb-1.5">
+                <p className="text-[11px] font-bold text-slate-400">誰一起分攤</p>
+                <div className="flex items-center gap-2">
+                  <div className="flex bg-slate-100 rounded-lg p-0.5 text-[10px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setSplitMode('equal')}
+                      className={`px-2 py-0.5 rounded-md ${
+                        splitMode === 'equal' ? 'bg-white text-orange-500 shadow-sm' : 'text-slate-400'
+                      }`}
+                    >
+                      平分
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSplitMode('custom')}
+                      className={`px-2 py-0.5 rounded-md ${
+                        splitMode === 'custom' ? 'bg-white text-orange-500 shadow-sm' : 'text-slate-400'
+                      }`}
+                    >
+                      自訂
+                    </button>
+                  </div>
+                  {splitMode === 'equal' && trip.members.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setParticipants(trip.members.map((m) => m.id))}
+                      className="text-[10px] font-bold text-blue-500 hover:underline"
+                    >
+                      全選
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {splitMode === 'equal' ? (
+                <>
+                  <div className="flex flex-wrap gap-1.5">
+                    {trip.members.map((m) => {
+                      const active = participants.includes(m.id);
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => toggleParticipant(m.id)}
+                          className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-all ${
+                            active
+                              ? 'bg-blue-50 text-blue-600 border-blue-200'
+                              : 'bg-white text-slate-300 border-slate-100'
+                          }`}
+                        >
+                          {active && <i className="fa-solid fa-check mr-1 text-[10px]" />}
+                          {m.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {numericAmount > 0 && participants.length > 0 && (
+                    <p className="text-[11px] text-slate-400 mt-1.5 font-mono">
+                      每人約 {currencySymbol}
+                      {Math.round(equalPerPerson).toLocaleString()}
+                      {currency !== 'TWD' &&
+                        `（≈ NT$ ${Math.round(toTWD(equalPerPerson, currency, trip.exchangeRate)).toLocaleString()}）`}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <div className="space-y-2 bg-slate-50 p-3 rounded-xl border border-slate-100">
+                  {trip.members.map((m) => (
+                    <div key={m.id} className="flex items-center gap-2">
+                      <span
+                        className="w-3 h-3 rounded-full flex-none"
+                        style={{ backgroundColor: m.color }}
+                      />
+                      <span className="text-xs font-bold text-slate-600 flex-1">{m.name}</span>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={customSplits[m.id] ?? ''}
+                        onChange={(e) =>
+                          setCustomSplits((prev) => ({ ...prev, [m.id]: e.target.value }))
+                        }
+                        placeholder="0"
+                        className="w-24 bg-white border border-slate-200 rounded-lg px-2 py-1 text-right text-xs font-mono outline-none focus:border-orange-300"
+                      />
+                    </div>
+                  ))}
+                  <p
+                    className={`text-[11px] font-bold text-right font-mono ${
+                      Math.abs(customTotal - numericAmount) < 0.01 && numericAmount > 0
+                        ? 'text-emerald-500'
+                        : 'text-orange-500'
+                    }`}
+                  >
+                    已分配 {currencySymbol}
+                    {customTotal.toLocaleString()} / {currencySymbol}
+                    {numericAmount.toLocaleString()}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              className="w-full bg-orange-400 text-white py-3 rounded-xl font-bold text-sm shadow-md shadow-orange-200 active:scale-[0.99] transition-all hover:bg-orange-500 flex items-center justify-center"
+            >
+              <i className="fa-solid fa-check mr-2" />
+              {editingId ? '儲存修改' : '加入紀錄'}
+            </button>
+          </form>
+
+          {/* 篩選列 */}
+          <div className="flex justify-between items-center mb-3 px-1">
+            <h4 className="text-xs font-bold text-slate-500">
+              {listFilter === 'day' ? `${formatShortDate(selectedDate)} 支出紀錄` : '全旅程紀錄'}（
+              {visibleExpenses.length}）
+            </h4>
+            <div className="flex bg-white rounded-full p-0.5 border border-orange-100 text-[10px] font-bold shadow-sm">
+              <button
+                type="button"
+                onClick={() => setListFilter('day')}
+                className={`px-2.5 py-1 rounded-full ${
+                  listFilter === 'day' ? 'bg-orange-400 text-white' : 'text-slate-400'
+                }`}
+              >
+                本日
+              </button>
+              <button
+                type="button"
+                onClick={() => setListFilter('all')}
+                className={`px-2.5 py-1 rounded-full ${
+                  listFilter === 'all' ? 'bg-orange-400 text-white' : 'text-slate-400'
+                }`}
+              >
+                全部日期
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {visibleExpenses.map((exp) => {
+              const payer = memberById(exp.paidBy);
+              const isSettlement = exp.type === 'settlement';
+              const isPersonal =
+                !isSettlement &&
+                exp.participants.length === 1 &&
+                exp.participants[0] === exp.paidBy;
+              const splitLabel = isSettlement
+                ? '結算還款'
+                : isPersonal
+                  ? `${payer?.name ?? '旅伴'} 個人支出`
+                  : exp.splitMode === 'custom'
+                    ? `${payer?.name ?? '旅伴'} 先付 · 自訂分攤`
+                    : `${payer?.name ?? '旅伴'} 先付 · ${exp.participants.length} 人平分`;
+
+              return (
+                <div
+                  key={exp.id}
+                  className={`p-3 rounded-xl flex justify-between items-center shadow-sm border transition-shadow ${
+                    isSettlement
+                      ? 'bg-emerald-50/70 border-emerald-200'
+                      : 'bg-white border-slate-100 hover:shadow-md'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span
+                      className={`w-10 h-10 rounded-full flex items-center justify-center text-lg border flex-none ${
+                        isSettlement
+                          ? 'bg-emerald-100 border-emerald-200 text-emerald-600'
+                          : 'bg-orange-50 border-orange-100 text-orange-500'
+                      }`}
+                    >
+                      {isSettlement ? '🤝' : getExpenseEmoji(exp.category)}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-slate-800 truncate">{exp.title}</p>
+                      <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                        <span>{splitLabel}</span>
+                        {listFilter === 'all' && (
+                          <span className="bg-slate-100 px-1.5 rounded text-[10px]">
+                            {formatShortDate(exp.date)}
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="text-right flex items-center gap-2 flex-none pl-2">
+                    <div className="flex flex-col items-end">
+                      <span
+                        className={`font-bold text-sm ${
+                          isSettlement
+                            ? 'text-emerald-600'
+                            : exp.currency === 'TWD'
+                              ? 'text-green-600'
+                              : 'text-blue-600'
+                        }`}
+                      >
+                        {getCurrencySymbol(exp.currency)} {exp.amount.toLocaleString()}
+                      </span>
+                      {exp.currency !== 'TWD' && (
+                        <span className="text-[10px] text-slate-400">
+                          ≈ NT$ {Math.round(toTWD(exp.amount, exp.currency, trip.exchangeRate)).toLocaleString()}
+                        </span>
+                      )}
+                    </div>
+                    {!isSettlement && (
+                      <button
+                        type="button"
+                        onClick={() => startEditExpense(exp)}
+                        aria-label="編輯支出"
+                        className="w-6 h-6 flex items-center justify-center text-slate-300 hover:text-orange-400 transition-colors"
+                      >
+                        <i className="fa-solid fa-pen text-xs" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onDeleteExpense(exp.id)}
+                      aria-label="刪除支出"
+                      className="w-6 h-6 flex items-center justify-center text-slate-300 hover:text-red-400 transition-colors"
+                    >
+                      <i className="fa-solid fa-times" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            {visibleExpenses.length === 0 && (
+              <div className="text-center text-slate-400 text-sm py-8 bg-white/60 rounded-xl border-2 border-dashed border-slate-200">
+                {listFilter === 'day' ? '本日尚無支出紀錄' : '目前尚無支出紀錄'}
+              </div>
+            )}
+          </div>
+        </motion.div>
+      ) : (
+        <motion.div
+          key="settlement"
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.2 }}
+          className="space-y-4"
+        >
+          {/* 最快結清方案 */}
+          <div className="bg-white rounded-2xl p-5 border-2 border-blue-200 shadow-sm">
+            <div className="flex justify-between items-center mb-3 gap-2">
+              <h3 className="text-sm font-black text-slate-700 flex items-center gap-1.5">
+                <i className="fa-solid fa-bolt text-orange-400" />
+                最快結清方案
+              </h3>
+              <button
+                type="button"
+                onClick={handleCopySettlement}
+                className="text-[11px] font-bold text-blue-500 bg-blue-50 border border-blue-100 px-3 py-1 rounded-full hover:bg-blue-100 transition-colors flex items-center gap-1"
+              >
+                <i className="fa-regular fa-copy" /> 複製結算文字
+              </button>
+            </div>
+
+            {settlement.transfers.length === 0 ? (
+              <div className="text-center py-6 bg-emerald-50/70 border-2 border-dashed border-emerald-200 rounded-xl">
+                <span className="text-3xl block mb-1">🏕️✨</span>
+                <p className="text-sm font-bold text-emerald-600">所有帳目都已結清！</p>
+                <p className="text-xs text-emerald-500/80 mt-0.5">大家都不用再轉帳囉</p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-slate-400 mb-2">
+                  已自動簡化為最少轉帳次數（共 {settlement.transfers.length} 筆）
+                </p>
+                {settlement.transfers.map((tr, idx) => {
+                  const fromM = memberById(tr.fromId);
+                  const toM = memberById(tr.toId);
+                  return (
+                    <div
+                      key={`${tr.fromId}-${tr.toId}-${idx}`}
+                      className="bg-amber-50/60 border border-orange-200 rounded-xl p-3 flex items-center justify-between gap-2"
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                        <span className="px-2.5 py-1 rounded-full bg-white border border-orange-200 text-xs font-black text-slate-700">
+                          {fromM?.name ?? '旅伴'}
+                        </span>
+                        <i className="fa-solid fa-arrow-right text-orange-400 text-xs" />
+                        <span className="px-2.5 py-1 rounded-full bg-white border border-blue-200 text-xs font-black text-slate-700">
+                          {toM?.name ?? '旅伴'}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2 flex-none">
+                        <span className="font-black text-orange-500 text-sm font-mono">
+                          NT$ {tr.amountTWD.toLocaleString()}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onMarkTransferSettled(tr.fromId, tr.toId, tr.amountTWD)}
+                          className="text-[11px] font-bold bg-emerald-500 text-white px-2.5 py-1 rounded-lg hover:bg-emerald-600 shadow-sm active:scale-95 transition-all"
+                        >
+                          標記已給
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* 每人收支總覽 */}
+          <div className="bg-white rounded-2xl p-5 border-2 border-orange-100 shadow-sm">
+            <h3 className="text-sm font-black text-slate-700 mb-3 flex items-center gap-1.5">
+              <i className="fa-solid fa-users text-blue-400" />
+              每人收支總覽
+            </h3>
+            <div className="space-y-2.5">
+              {settlement.memberSummaries.map((sum) => {
+                const m = memberById(sum.memberId);
+                if (!m) return null;
+                return (
+                  <div
+                    key={sum.memberId}
+                    className="p-3 rounded-xl border border-slate-100 bg-slate-50/70 flex items-center justify-between gap-2"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="w-9 h-9 rounded-full flex items-center justify-center text-white font-black text-xs flex-none shadow-sm"
+                        style={{ backgroundColor: m.color }}
+                      >
+                        {m.name.slice(0, 1)}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-slate-700 truncate">{m.name}</p>
+                        <p className="text-[10px] text-slate-400 font-mono">
+                          墊付 {sum.paidTWD.toLocaleString()} · 應攤 {sum.shareTWD.toLocaleString()}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-right flex-none">
+                      {sum.netTWD > 0 ? (
+                        <span className="text-xs font-black text-emerald-600 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
+                          應收 +NT$ {sum.netTWD.toLocaleString()}
+                        </span>
+                      ) : sum.netTWD < 0 ? (
+                        <span className="text-xs font-black text-red-500 bg-red-50 border border-red-200 px-2.5 py-1 rounded-full">
+                          應付 -NT$ {Math.abs(sum.netTWD).toLocaleString()}
+                        </span>
+                      ) : (
+                        <span className="text-xs font-bold text-slate-400 bg-white border border-slate-200 px-2.5 py-1 rounded-full">
+                          已結平
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </motion.div>
+      )}
+    </div>
+  );
+}
