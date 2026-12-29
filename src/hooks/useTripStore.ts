@@ -979,7 +979,7 @@ export function useTripStore(
             const list = [...(target.flights || [])];
             if (list.some((f) => f.id === removed.id)) return;
             list.splice(Math.min(idx, list.length), 0, removed);
-            const updatedAt = Date.now();
+            const updatedAt = nextMonotonicNow();
             void persistTrip(
               { ...target, flights: list, updatedAt },
               {
@@ -1263,7 +1263,7 @@ export function useTripStore(
             nextSource.splice(Math.min(idx, nextSource.length), 0, movingItem);
           }
           const nextDest = (target.itinerary[toDate] || []).filter((i) => i.id !== movingItem.id);
-          const updatedAt = Date.now();
+          const updatedAt = nextMonotonicNow();
           void persistTrip(
             {
               ...target,
@@ -1334,7 +1334,7 @@ export function useTripStore(
             const list = [...(target.itinerary[targetDate] || [])];
             if (list.some((i) => i.id === removed.id)) return;
             list.splice(Math.min(idx, list.length), 0, removed);
-            const updatedAt = Date.now();
+            const updatedAt = nextMonotonicNow();
             void persistTrip(
               {
                 ...target,
@@ -1438,7 +1438,7 @@ export function useTripStore(
             const nextList = [...(target.expenses || [])];
             if (nextList.some((e) => e.id === removed.id)) return;
             nextList.splice(Math.min(idx, nextList.length), 0, removed);
-            const updatedAt = Date.now();
+            const updatedAt = nextMonotonicNow();
             void persistTrip(
               { ...target, expenses: nextList, updatedAt },
               {

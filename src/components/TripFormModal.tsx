@@ -111,6 +111,7 @@ export function TripFormModal({
       initialTrip &&
       (Object.values(initialTrip.itinerary || {}).some((list) => list.length > 0) ||
         (initialTrip.flights?.length ?? 0) > 0 ||
+        (initialTrip.lodgings?.length ?? 0) > 0 ||
         (initialTrip.expenses?.length ?? 0) > 0)
   );
   const startDateDelta =
@@ -225,7 +226,7 @@ export function TripFormModal({
                     className="mt-0.5 accent-orange-400"
                   />
                   <span className="font-bold leading-snug">
-                    同步平移行程、航班與記帳日期（{startDateDelta > 0 ? `+${startDateDelta}` : startDateDelta} 天）
+                    同步平移行程、航班、住宿與記帳日期（{startDateDelta > 0 ? `+${startDateDelta}` : startDateDelta} 天）
                   </span>
                 </label>
               )}

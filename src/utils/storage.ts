@@ -110,6 +110,7 @@ export function normalizeTrip(raw: unknown, fallbackIndex = 0): Trip | null {
 
   const flights: FlightInfo[] = [];
   if (Array.isArray(item.flights)) {
+    const seenFlightIds = new Set<string>();
     for (const f of item.flights) {
       if (!f || typeof f !== 'object' || Array.isArray(f)) continue;
       const rec = f as Record<string, unknown>;
@@ -125,8 +126,11 @@ export function normalizeTrip(raw: unknown, fallbackIndex = 0): Trip | null {
       ) {
         continue;
       }
+      const id = rec.id.trim();
+      if (seenFlightIds.has(id)) continue;
+      seenFlightIds.add(id);
       flights.push({
-        id: rec.id,
+        id,
         date: rec.date,
         type: typeof rec.type === 'string' && rec.type.trim() ? rec.type : '去程',
         from: rec.from.trim().toUpperCase(),

@@ -12,6 +12,7 @@ interface TravelCardDeckProps {
   selectedDate: string;
   onEditFlight: (flight: FlightInfo) => void;
   onEditLodging: (lodging: LodgingInfo) => void;
+  onAddCard: () => void;
 }
 
 function isInteractiveTarget(target: EventTarget | null): boolean {
@@ -24,6 +25,7 @@ export function TravelCardDeck({
   selectedDate,
   onEditFlight,
   onEditLodging,
+  onAddCard,
 }: TravelCardDeckProps) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [dragX, setDragX] = useState(0);
@@ -39,7 +41,23 @@ export function TravelCardDeck({
     lastDragXRef.current = 0;
   }, [selectedDate]);
 
-  if (items.length === 0) return null;
+  const addCardButton = (
+    <button
+      type="button"
+      onClick={onAddCard}
+      className="text-[11px] font-bold text-blue-500 bg-white/95 hover:bg-blue-50 px-2.5 py-1 rounded-full border border-blue-100 shadow-sm transition-colors flex items-center whitespace-nowrap"
+    >
+      <i className="fa-solid fa-layer-group mr-1" />+ 卡片
+    </button>
+  );
+
+  if (items.length === 0) {
+    return (
+      <div className="mb-3 w-[calc(100%-16px)] max-w-[312px] mx-auto flex items-center justify-end px-1">
+        {addCardButton}
+      </div>
+    );
+  }
 
   const safeIndex = activeIndex % items.length;
 
@@ -69,7 +87,14 @@ export function TravelCardDeck({
     );
 
   if (items.length === 1) {
-    return renderCard(items[0], false);
+    return (
+      <div className="mb-5 w-[calc(100%-16px)] max-w-[312px] mx-auto select-none">
+        {renderCard(items[0], true, false, false)}
+        <div className="mt-1.5 flex items-center justify-end px-2">
+          {addCardButton}
+        </div>
+      </div>
+    );
   }
 
   const nextCard = () => setActiveIndex((prev) => (prev + 1) % items.length);
@@ -108,11 +133,10 @@ export function TravelCardDeck({
     }, 60);
   };
 
-  const nextItem = items[(safeIndex + 1) % items.length];
   const isSwiping = dragX !== 0;
 
   return (
-    <div className="mb-5 select-none">
+    <div className="mb-5 w-[calc(100%-16px)] max-w-[312px] mx-auto select-none">
       <div className="relative" style={{ marginBottom: items.length >= 3 ? 14 : 9 }}>
         {items.map((entry, idx) => {
           const offset = (idx - safeIndex + items.length) % items.length;
@@ -280,18 +304,7 @@ export function TravelCardDeck({
           })}
         </div>
 
-        <button
-          type="button"
-          onClick={nextCard}
-          className="text-[10px] font-bold text-slate-500 bg-white/90 hover:bg-white border border-slate-200 px-2.5 py-1 rounded-full shadow-sm flex items-center gap-1.5 transition-colors"
-        >
-          <span className="font-mono text-slate-600">
-            {safeIndex + 1} / {items.length}
-          </span>
-          <span className="text-slate-300">·</span>
-          <span>點擊或滑動切換</span>
-          <span aria-hidden="true">{nextItem.kind === 'flight' ? '✈️' : '🏨'}</span>
-        </button>
+        {addCardButton}
       </div>
     </div>
   );

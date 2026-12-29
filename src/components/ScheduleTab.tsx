@@ -270,6 +270,11 @@ export function ScheduleTab({
           setEditingLodging(lg);
           setCardModalOpen(true);
         }}
+        onAddCard={() => {
+          setEditingFlight(null);
+          setEditingLodging(null);
+          setCardModalOpen(true);
+        }}
       />
 
       <div className="flex justify-between items-end mb-3 px-1 gap-2">
@@ -279,17 +284,19 @@ export function ScheduleTab({
         </h2>
 
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              setEditingFlight(null);
-              setEditingLodging(null);
-              setCardModalOpen(true);
-            }}
-            className="text-[11px] font-bold text-blue-500 bg-white px-2.5 py-1 rounded-full border border-blue-100 shadow-sm hover:bg-blue-50 transition-colors"
-          >
-            <i className="fa-solid fa-layer-group mr-1" />+ 卡片
-          </button>
+          {dayItinerary.length > 0 && routeUrl && (
+            <a
+              href={routeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="今日 Google Maps 多點路線"
+              title={`今日 Google Maps 多點路線（共 ${dayItinerary.length} 站）`}
+              className="text-[11px] font-bold text-blue-500 bg-white px-2.5 py-1 rounded-full border border-blue-100 shadow-sm hover:bg-blue-50 transition-colors flex items-center gap-1 whitespace-nowrap"
+            >
+              <i className="fa-solid fa-route" />
+              多點路線
+            </a>
+          )}
           <button
             type="button"
             disabled={dayItinerary.length < 2 || !onSortByTime}
@@ -306,24 +313,6 @@ export function ScheduleTab({
           </button>
         </div>
       </div>
-
-      {/* 今日 Google Maps 多點路線導覽（免 API Key） */}
-      {dayItinerary.length > 0 && routeUrl && (
-        <a
-          href={routeUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="mb-4 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-blue-50 to-sky-50 border-2 border-blue-200 text-blue-600 shadow-sm hover:shadow-md hover:border-blue-300 transition-all flex items-center justify-between gap-2"
-        >
-          <span className="text-xs font-black flex items-center gap-2">
-            <i className="fa-solid fa-route text-blue-500" />
-            今日 Google Maps 多點路線
-          </span>
-          <span className="text-[10px] font-bold bg-white/90 text-blue-500 border border-blue-100 px-2 py-0.5 rounded-full flex-none">
-            共 {dayItinerary.length} 站 <i className="fa-solid fa-arrow-up-right-from-square ml-1" />
-          </span>
-        </a>
-      )}
 
       {dayItinerary.length > 0 ? (
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
