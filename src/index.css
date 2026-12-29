@@ -16,12 +16,27 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* 讓表單控制項在 flex / grid 容器內可以正確縮小，不超出卡片框線 */
+input,
+select,
+textarea {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
 /* 手機觸控裝置防止輸入框聚焦時自動放大畫面（iOS Safari / WebView < 16px 會觸發放大） */
 @media (hover: none) and (pointer: coarse) {
   input,
   select,
   textarea {
     font-size: 16px !important;
+  }
+
+  input[type='date'],
+  input[type='time'] {
+    min-width: 0;
+    max-width: 100%;
   }
 
   input::placeholder,

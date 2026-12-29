@@ -119,23 +119,23 @@ export function ItineraryModal({
                 </div>
               )}
 
-              <div className="flex gap-3">
-                <div className="w-1/3">
+              <div className="flex gap-2.5 w-full">
+                <div className="w-[44%] min-w-0">
                   <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">時間</label>
                   <input
                     value={time}
                     onChange={(e) => setTime(e.target.value)}
                     type="time"
-                    className="w-full bg-slate-50 border border-slate-200 p-3 rounded-xl outline-none text-sm focus:border-orange-400 transition-colors shadow-sm font-bold text-slate-700"
+                    className="w-full min-w-0 bg-slate-50 border border-slate-200 p-3 rounded-xl outline-none text-sm focus:border-orange-400 transition-colors shadow-sm font-bold text-slate-700"
                   />
                 </div>
-                <div className="flex-1">
+                <div className="flex-1 min-w-0">
                   <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">分類</label>
                   <div className="relative">
                     <select
                       value={category}
                       onChange={(e) => setCategory(e.target.value as ItineraryCategory)}
-                      className="w-full bg-slate-50 border border-slate-200 p-3 rounded-xl outline-none text-sm appearance-none focus:border-orange-400 transition-colors shadow-sm font-bold text-slate-700"
+                      className="w-full min-w-0 bg-slate-50 border border-slate-200 p-3 pr-8 rounded-xl outline-none text-sm appearance-none focus:border-orange-400 transition-colors shadow-sm font-bold text-slate-700"
                     >
                       {ITINERARY_CATEGORIES.map((c) => (
                         <option key={c.value} value={c.value}>

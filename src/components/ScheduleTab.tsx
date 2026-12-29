@@ -115,7 +115,7 @@ function SortableItineraryCard({
           <button
             type="button"
             onClick={() => openGoogleMaps(item.location)}
-            className="flex-1 bg-blue-50 text-blue-500 border border-blue-100 text-xs py-2 rounded-xl font-bold hover:bg-blue-100 flex items-center justify-center gap-1.5 transition-colors"
+            className="flex-1 min-w-0 px-2 bg-blue-50 text-blue-500 border border-blue-100 text-xs py-2 rounded-xl font-bold hover:bg-blue-100 flex items-center justify-center gap-1 whitespace-nowrap transition-colors"
           >
             <i className="fa-solid fa-map-location-dot" /> 導航
           </button>
@@ -125,7 +125,7 @@ function SortableItineraryCard({
               onClick={() => onQuickAddExpense(item)}
               aria-label="記這站的花費"
               title="記這站的花費"
-              className="flex-1 bg-amber-50 text-orange-500 border border-orange-200 text-xs py-2 rounded-xl font-bold hover:bg-orange-100 flex items-center justify-center gap-1.5 transition-colors"
+              className="flex-1 min-w-0 px-2 bg-amber-50 text-orange-500 border border-orange-200 text-xs py-2 rounded-xl font-bold hover:bg-orange-100 flex items-center justify-center gap-1 whitespace-nowrap transition-colors"
             >
               <i className="fa-solid fa-coins" /> 記花費
             </button>

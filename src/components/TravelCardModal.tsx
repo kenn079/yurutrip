@@ -207,18 +207,18 @@ export function TravelCardModal({
 
             {isFlight ? (
               <div className="space-y-3.5">
-                <div className="flex gap-2.5">
-                  <div className="flex-1">
+                <div className="flex gap-2.5 w-full">
+                  <div className="flex-1 min-w-0">
                     <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">日期</label>
                     <input
                       type="date"
                       value={flDate}
                       onChange={(e) => setFlDate(e.target.value)}
                       required
-                      className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-slate-700 outline-none focus:border-blue-400"
+                      className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-slate-700 outline-none focus:border-blue-400"
                     />
                   </div>
-                  <div className="w-24">
+                  <div className="w-24 flex-none min-w-0">
                     <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">標籤</label>
                     <select
                       value={flType}
@@ -247,7 +247,7 @@ export function TravelCardModal({
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5">
-                  <div>
+                  <div className="min-w-0">
                     <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">
                       出發機場
                     </label>
@@ -258,10 +258,10 @@ export function TravelCardModal({
                       maxLength={5}
                       placeholder="KHH"
                       required
-                      className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-black uppercase tracking-wider text-center outline-none focus:border-blue-400"
+                      className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-black uppercase tracking-wider text-center outline-none focus:border-blue-400"
                     />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">
                       抵達機場
                     </label>
@@ -272,13 +272,13 @@ export function TravelCardModal({
                       maxLength={5}
                       placeholder="KIX"
                       required
-                      className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-black uppercase tracking-wider text-center outline-none focus:border-blue-400"
+                      className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-black uppercase tracking-wider text-center outline-none focus:border-blue-400"
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5">
-                  <div>
+                  <div className="min-w-0">
                     <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">
                       起飛時間
                     </label>
@@ -287,10 +287,10 @@ export function TravelCardModal({
                       value={dep}
                       onChange={(e) => setDep(e.target.value)}
                       required
-                      className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-center outline-none focus:border-blue-400"
+                      className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-center outline-none focus:border-blue-400"
                     />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">
                       抵達時間
                     </label>
@@ -299,7 +299,7 @@ export function TravelCardModal({
                       value={arr}
                       onChange={(e) => setArr(e.target.value)}
                       required
-                      className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-center outline-none focus:border-blue-400"
+                      className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-center outline-none focus:border-blue-400"
                     />
                   </div>
                 </div>
@@ -321,12 +321,12 @@ export function TravelCardModal({
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5">
-                  <div>
+                  <div className="min-w-0">
                     <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">類型</label>
                     <select
                       value={lgType}
                       onChange={(e) => setLgType(e.target.value)}
-                      className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-slate-700 outline-none focus:border-emerald-400"
+                      className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-slate-700 outline-none focus:border-emerald-400"
                     >
                       {LODGING_TYPES.map((t) => (
                         <option key={t} value={t}>
@@ -335,7 +335,7 @@ export function TravelCardModal({
                       ))}
                     </select>
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">
                       訂房代號（選填）
                     </label>
@@ -344,13 +344,13 @@ export function TravelCardModal({
                       value={confirmationCode}
                       onChange={(e) => setConfirmationCode(e.target.value)}
                       placeholder="例如：CAMP-204"
-                      className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-mono outline-none focus:border-emerald-400"
+                      className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-mono outline-none focus:border-emerald-400"
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5">
-                  <div>
+                  <div className="min-w-0">
                     <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">
                       入住日期
                     </label>
@@ -363,10 +363,10 @@ export function TravelCardModal({
                         if (checkOutDate < val) setCheckOutDate(val);
                       }}
                       required
-                      className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-slate-700 outline-none focus:border-emerald-400"
+                      className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-slate-700 outline-none focus:border-emerald-400"
                     />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">
                       退房日期
                     </label>
@@ -376,13 +376,13 @@ export function TravelCardModal({
                       min={checkInDate}
                       onChange={(e) => setCheckOutDate(e.target.value)}
                       required
-                      className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-slate-700 outline-none focus:border-emerald-400"
+                      className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-slate-700 outline-none focus:border-emerald-400"
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5">
-                  <div>
+                  <div className="min-w-0">
                     <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">
                       入住時間
                     </label>
@@ -391,10 +391,10 @@ export function TravelCardModal({
                       value={checkInTime}
                       onChange={(e) => setCheckInTime(e.target.value)}
                       required
-                      className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-center outline-none focus:border-emerald-400"
+                      className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-center outline-none focus:border-emerald-400"
                     />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">
                       退房時間
                     </label>
@@ -403,7 +403,7 @@ export function TravelCardModal({
                       value={checkOutTime}
                       onChange={(e) => setCheckOutTime(e.target.value)}
                       required
-                      className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-center outline-none focus:border-emerald-400"
+                      className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-center outline-none focus:border-emerald-400"
                     />
                   </div>
                 </div>

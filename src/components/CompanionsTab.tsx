@@ -120,7 +120,7 @@ export function CompanionsTab({
       )}
 
       {/* 本趟行程旅伴 */}
-      <section className="bg-white rounded-2xl p-5 border-2 border-orange-100 shadow-sm space-y-4">
+      <section className="bg-white rounded-2xl p-4 sm:p-5 border-2 border-orange-100 shadow-sm space-y-4">
         <div className="flex justify-between items-center">
           <h2 className="text-sm font-black text-slate-700 flex items-center gap-2">
             <i className="fa-solid fa-user-group text-orange-400" />
@@ -154,7 +154,7 @@ export function CompanionsTab({
                 )}
 
                 {editingMemberId === m.id ? (
-                  <div className="flex items-center gap-1.5 flex-1">
+                  <div className="flex items-center gap-1.5 flex-1 min-w-0">
                     <input
                       value={editingName}
                       onChange={(e) => setEditingName(e.target.value)}
@@ -170,7 +170,7 @@ export function CompanionsTab({
                         }
                       }}
                       autoFocus
-                      className="flex-1 bg-white border border-orange-300 rounded-lg px-2 py-1 text-xs font-bold outline-none"
+                      className="flex-1 min-w-0 w-full bg-white border border-orange-300 rounded-lg px-2 py-1 text-xs font-bold outline-none"
                     />
                     <button
                       type="button"
@@ -180,14 +180,14 @@ export function CompanionsTab({
                           setEditingMemberId(null);
                         }
                       }}
-                      className="text-xs font-bold text-white bg-orange-400 px-2 py-1 rounded-lg"
+                      className="text-xs font-bold text-white bg-orange-400 px-2 py-1 rounded-lg flex-none whitespace-nowrap"
                     >
                       儲存
                     </button>
                     <button
                       type="button"
                       onClick={() => setEditingMemberId(null)}
-                      className="text-xs font-bold text-slate-400 bg-slate-100 px-2 py-1 rounded-lg hover:bg-slate-200"
+                      className="text-xs font-bold text-slate-400 bg-slate-100 px-2 py-1 rounded-lg hover:bg-slate-200 flex-none whitespace-nowrap"
                     >
                       取消
                     </button>
@@ -245,17 +245,17 @@ export function CompanionsTab({
         </div>
 
         {/* 新增虛擬旅伴 */}
-        <form onSubmit={handleAddMember} className="flex gap-2">
+        <form onSubmit={handleAddMember} className="flex items-center gap-2 w-full">
           <input
             type="text"
             value={newMemberName}
             onChange={(e) => setNewMemberName(e.target.value)}
             placeholder="新增旅伴暱稱（免登入即可分帳）"
-            className="flex-1 bg-slate-50 border border-slate-200 px-3 py-2.5 rounded-xl text-xs font-bold outline-none focus:bg-white focus:border-orange-300"
+            className="flex-1 min-w-0 w-full bg-slate-50 border border-slate-200 px-3 py-2.5 rounded-xl text-xs font-bold outline-none focus:bg-white focus:border-orange-300"
           />
           <button
             type="submit"
-            className="px-4 py-2.5 rounded-xl bg-orange-400 text-white text-xs font-bold shadow-sm hover:bg-orange-500 active:scale-95 transition-all flex-none"
+            className="px-3.5 py-2.5 rounded-xl bg-orange-400 text-white text-xs font-bold shadow-sm hover:bg-orange-500 active:scale-95 transition-all flex-none whitespace-nowrap"
           >
             <i className="fa-solid fa-plus mr-1" /> 加入
           </button>
@@ -264,8 +264,8 @@ export function CompanionsTab({
         {/* 行程邀請碼與連結 */}
         <div className="pt-3 border-t border-orange-100/80 space-y-2">
           <div className="bg-blue-50/70 border border-blue-100 rounded-xl px-3 py-2.5 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <div>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="min-w-0">
                 <p className="text-[10px] font-bold text-blue-400">本行程邀請碼</p>
                 <p
                   className={`text-base font-black tracking-widest font-mono ${
@@ -275,12 +275,12 @@ export function CompanionsTab({
                   {trip.inviteCode}
                 </p>
               </div>
-              <div className="flex gap-1.5">
+              <div className="flex gap-1.5 flex-none">
                 <button
                   type="button"
                   disabled={!isTripSyncedToCloud}
                   onClick={() => handleCopyText(trip.inviteCode, '邀請碼')}
-                  className="px-2.5 py-1.5 rounded-lg bg-white border border-blue-200 text-blue-500 text-[11px] font-bold hover:bg-blue-50 disabled:opacity-50 disabled:cursor-not-allowed disabled:text-slate-400 disabled:border-slate-200"
+                  className="px-2.5 py-1.5 rounded-lg bg-white border border-blue-200 text-blue-500 text-[11px] font-bold hover:bg-blue-50 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:text-slate-400 disabled:border-slate-200"
                 >
                   複製代碼
                 </button>
@@ -288,7 +288,7 @@ export function CompanionsTab({
                   type="button"
                   disabled={!isTripSyncedToCloud}
                   onClick={() => handleCopyText(inviteUrl, '邀請連結')}
-                  className="px-2.5 py-1.5 rounded-lg bg-blue-500 text-white text-[11px] font-bold hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed disabled:bg-slate-300"
+                  className="px-2.5 py-1.5 rounded-lg bg-blue-500 text-white text-[11px] font-bold hover:bg-blue-600 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:bg-slate-300"
                 >
                   複製連結
                 </button>
@@ -302,7 +302,7 @@ export function CompanionsTab({
             )}
           </div>
 
-          <form onSubmit={handleJoinSubmit} className="flex gap-2">
+          <form onSubmit={handleJoinSubmit} className="flex items-center gap-2 w-full">
             <input
               type="text"
               value={inviteInput}
@@ -315,11 +315,11 @@ export function CompanionsTab({
                 );
               }}
               placeholder="輸入旅伴的行程邀請碼或連結加入"
-              className="flex-1 bg-slate-50 border border-slate-200 px-3 py-2 rounded-xl text-xs font-mono font-bold outline-none focus:border-blue-300"
+              className="flex-1 min-w-0 w-full bg-slate-50 border border-slate-200 px-3 py-2 rounded-xl text-xs font-mono font-bold outline-none focus:border-blue-300"
             />
             <button
               type="submit"
-              className="px-3.5 py-2 rounded-xl bg-blue-500 text-white text-xs font-bold hover:bg-blue-600 flex-none"
+              className="px-3.5 py-2 rounded-xl bg-blue-500 text-white text-xs font-bold hover:bg-blue-600 flex-none whitespace-nowrap"
             >
               加入行程
             </button>
@@ -328,7 +328,7 @@ export function CompanionsTab({
       </section>
 
       {/* 好友名單與邀請 */}
-      <section className="bg-white rounded-2xl p-5 border-2 border-pink-100 shadow-sm space-y-3">
+      <section className="bg-white rounded-2xl p-4 sm:p-5 border-2 border-pink-100 shadow-sm space-y-3">
         <h2 className="text-sm font-black text-slate-700 flex items-center gap-2">
           <i className="fa-solid fa-heart text-nadeshikoPink" />
           好友名單
@@ -366,17 +366,17 @@ export function CompanionsTab({
               </div>
             )}
 
-            <form onSubmit={handleSendFriend} className="flex gap-2">
+            <form onSubmit={handleSendFriend} className="flex items-center gap-2 w-full">
               <input
                 type="text"
                 value={friendQuery}
                 onChange={(e) => setFriendQuery(e.target.value)}
                 placeholder="輸入好友代碼 (如 CAMP-XXXXXX) 或 Email"
-                className="flex-1 bg-slate-50 border border-slate-200 px-3 py-2.5 rounded-xl text-xs outline-none focus:border-pink-300"
+                className="flex-1 min-w-0 w-full bg-slate-50 border border-slate-200 px-3 py-2.5 rounded-xl text-xs outline-none focus:border-pink-300"
               />
               <button
                 type="submit"
-                className="px-3.5 py-2.5 rounded-xl bg-nadeshikoPink text-white text-xs font-bold shadow-sm hover:opacity-90 flex-none"
+                className="px-3.5 py-2.5 rounded-xl bg-nadeshikoPink text-white text-xs font-bold shadow-sm hover:opacity-90 flex-none whitespace-nowrap"
               >
                 加好友
               </button>

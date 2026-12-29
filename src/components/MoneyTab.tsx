@@ -424,10 +424,10 @@ export function MoneyTab({
           </div>
 
           {trip.currency !== 'TWD' && (
-            <div className="flex items-center gap-3">
-              <span className="text-slate-400 font-bold">匯率設定</span>
-              <div className="flex items-center bg-white rounded-full px-3 py-1 border border-orange-100 shadow-sm">
-                <span className="mr-2 text-slate-400 font-mono">1 {trip.currency} =</span>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-slate-400 font-bold flex-none">匯率設定</span>
+              <div className="flex items-center bg-white rounded-full px-3 py-1 border border-orange-100 shadow-sm max-w-full">
+                <span className="mr-2 text-slate-400 font-mono flex-none">1 {trip.currency} =</span>
                 <input
                   type="number"
                   value={rateInput}
@@ -465,10 +465,10 @@ export function MoneyTab({
           {secondaryCurrencies.map((code) => {
             const fallbackRate = trip.customRates?.[code] ?? CURRENCY_MAP[code]?.defaultRate ?? 1;
             return (
-              <div key={code} className="flex items-center gap-3">
-                <span className="text-slate-400 font-bold">其他幣別</span>
-                <div className="flex items-center bg-white rounded-full px-3 py-1 border border-purple-100 shadow-sm">
-                  <span className="mr-2 text-slate-400 font-mono">1 {code} =</span>
+              <div key={code} className="flex items-center gap-2 flex-wrap">
+                <span className="text-slate-400 font-bold flex-none">其他幣別</span>
+                <div className="flex items-center bg-white rounded-full px-3 py-1 border border-purple-100 shadow-sm max-w-full">
+                  <span className="mr-2 text-slate-400 font-mono flex-none">1 {code} =</span>
                   <input
                     type="number"
                     aria-label={`${code} 匯率`}
@@ -562,7 +562,7 @@ export function MoneyTab({
           <form
             ref={formRef}
             onSubmit={handleSubmitExpense}
-            className="bg-white p-5 rounded-2xl shadow-sm space-y-3.5 mb-5 border-2 border-orange-100"
+            className="bg-white p-4 sm:p-5 rounded-2xl shadow-sm space-y-3.5 mb-5 border-2 border-orange-100"
           >
             <div className="flex justify-between items-center">
               <h3 className="text-sm font-bold text-slate-700 flex items-center">
@@ -580,11 +580,11 @@ export function MoneyTab({
               )}
             </div>
 
-            <div className="flex gap-2">
+            <div className="flex items-center gap-2 w-full">
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value as ExpenseCategory)}
-                className="bg-orange-50 rounded-xl text-sm px-3 py-2.5 outline-none border-2 border-transparent focus:border-orange-200 text-slate-700 font-bold"
+                className="flex-none bg-orange-50 rounded-xl text-sm px-2.5 py-2.5 outline-none border-2 border-transparent focus:border-orange-200 text-slate-700 font-bold"
               >
                 {EXPENSE_CATEGORIES.map((c) => (
                   <option key={c.value} value={c.value}>
@@ -597,18 +597,18 @@ export function MoneyTab({
                 onChange={(e) => setTitle(e.target.value)}
                 type="text"
                 placeholder="品項名稱（例如：章魚燒、車票）"
-                className="flex-1 bg-slate-50 p-2.5 rounded-xl text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-colors"
+                className="flex-1 min-w-0 w-full bg-slate-50 p-2.5 rounded-xl text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-colors"
               />
             </div>
 
-            <div className="flex gap-2">
+            <div className="flex items-center gap-2 w-full">
               {(trip.currency !== 'TWD' || currency !== 'TWD') && (
                 <div className="flex bg-slate-50 rounded-xl p-1 gap-1 border border-slate-100 flex-none">
                   {trip.currency !== 'TWD' && (
                     <button
                       type="button"
                       onClick={() => setCurrency(trip.currency)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
                         currency === trip.currency
                           ? 'bg-white shadow-sm text-blue-600 border border-blue-100'
                           : 'text-slate-400 hover:text-slate-600'
@@ -621,7 +621,7 @@ export function MoneyTab({
                     <button
                       type="button"
                       onClick={() => setCurrency(currency)}
-                      className="px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-white shadow-sm text-purple-600 border border-purple-100"
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap bg-white shadow-sm text-purple-600 border border-purple-100"
                     >
                       {currency}
                     </button>
@@ -629,7 +629,7 @@ export function MoneyTab({
                   <button
                     type="button"
                     onClick={() => setCurrency('TWD')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
                       currency === 'TWD'
                         ? 'bg-white shadow-sm text-green-600 border border-green-100'
                         : 'text-slate-400 hover:text-slate-600'
@@ -647,7 +647,7 @@ export function MoneyTab({
                 step="any"
                 min="0"
                 placeholder={`金額 (${currencySymbol})`}
-                className="flex-1 bg-slate-50 p-2.5 rounded-xl text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-colors font-mono"
+                className="flex-1 min-w-0 w-full bg-slate-50 p-2.5 rounded-xl text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-colors font-mono"
               />
             </div>
 
@@ -755,7 +755,7 @@ export function MoneyTab({
                         className="w-3 h-3 rounded-full flex-none"
                         style={{ backgroundColor: m.color }}
                       />
-                      <span className="text-xs font-bold text-slate-600 flex-1">{m.name}</span>
+                      <span className="text-xs font-bold text-slate-600 flex-1 min-w-0 truncate">{m.name}</span>
                       <input
                         type="number"
                         step="any"
@@ -765,7 +765,7 @@ export function MoneyTab({
                           setCustomSplits((prev) => ({ ...prev, [m.id]: e.target.value }))
                         }
                         placeholder="0"
-                        className="w-24 bg-white border border-slate-200 rounded-lg px-2 py-1 text-right text-xs font-mono outline-none focus:border-orange-300"
+                        className="w-24 flex-none bg-white border border-slate-200 rounded-lg px-2 py-1 text-right text-xs font-mono outline-none focus:border-orange-300"
                       />
                     </div>
                   ))}

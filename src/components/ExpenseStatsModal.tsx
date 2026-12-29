@@ -217,9 +217,9 @@ export function ExpenseStatsModal({
 
               {onUpdateBudget && editingBudget && (
                 <div className="space-y-2 pt-1">
-                  <div className="flex gap-1.5">
-                    <div className="flex-1 flex items-center bg-white border border-orange-200 rounded-xl px-2.5">
-                      <span className="text-xs font-bold text-slate-400 mr-1.5">NT$</span>
+                  <div className="flex items-center gap-1.5 w-full">
+                    <div className="flex-1 min-w-0 flex items-center bg-white border border-orange-200 rounded-xl px-2.5">
+                      <span className="text-xs font-bold text-slate-400 mr-1.5 flex-none">NT$</span>
                       <input
                         type="number"
                         min="1"
@@ -234,13 +234,13 @@ export function ExpenseStatsModal({
                         }}
                         placeholder="輸入總預算 (TWD)"
                         aria-label="旅程總預算"
-                        className="w-full py-2 text-sm font-mono font-bold text-slate-700 bg-transparent outline-none"
+                        className="flex-1 min-w-0 w-full py-2 text-sm font-mono font-bold text-slate-700 bg-transparent outline-none"
                       />
                     </div>
                     <button
                       type="button"
                       onClick={() => handleSaveBudget()}
-                      className="px-3 py-2 rounded-xl bg-orange-400 text-white text-xs font-bold hover:bg-orange-500 flex-none"
+                      className="px-3 py-2 rounded-xl bg-orange-400 text-white text-xs font-bold hover:bg-orange-500 flex-none whitespace-nowrap"
                     >
                       儲存
                     </button>
@@ -253,7 +253,7 @@ export function ExpenseStatsModal({
                           setEditingBudget(true);
                         }}
                         aria-label="清除預算"
-                        className="px-2.5 py-2 rounded-xl bg-white border border-slate-200 text-slate-400 text-xs font-bold hover:text-red-500 hover:border-red-200 flex-none"
+                        className="px-2.5 py-2 rounded-xl bg-white border border-slate-200 text-slate-400 text-xs font-bold hover:text-red-500 hover:border-red-200 flex-none whitespace-nowrap"
                       >
                         清除
                       </button>

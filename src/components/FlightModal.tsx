@@ -102,18 +102,18 @@ export function FlightModal({
             </div>
 
             <div className="space-y-3.5">
-              <div className="flex gap-2.5">
-                <div className="flex-1">
+              <div className="flex gap-2.5 w-full">
+                <div className="flex-1 min-w-0">
                   <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">日期</label>
                   <input
                     type="date"
                     value={date}
                     onChange={(e) => setDate(e.target.value)}
                     required
-                    className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-slate-700 outline-none focus:border-blue-400"
+                    className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-slate-700 outline-none focus:border-blue-400"
                   />
                 </div>
-                <div className="w-24">
+                <div className="w-24 flex-none min-w-0">
                   <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">標籤</label>
                   <select
                     value={type}
@@ -142,7 +142,7 @@ export function FlightModal({
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
-                <div>
+                <div className="min-w-0">
                   <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">
                     出發機場
                   </label>
@@ -153,10 +153,10 @@ export function FlightModal({
                     maxLength={5}
                     placeholder="KHH"
                     required
-                    className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-black uppercase tracking-wider text-center outline-none focus:border-blue-400"
+                    className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-black uppercase tracking-wider text-center outline-none focus:border-blue-400"
                   />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">
                     抵達機場
                   </label>
@@ -167,13 +167,13 @@ export function FlightModal({
                     maxLength={5}
                     placeholder="KIX"
                     required
-                    className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-black uppercase tracking-wider text-center outline-none focus:border-blue-400"
+                    className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-black uppercase tracking-wider text-center outline-none focus:border-blue-400"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
-                <div>
+                <div className="min-w-0">
                   <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">
                     起飛時間
                   </label>
@@ -182,10 +182,10 @@ export function FlightModal({
                     value={dep}
                     onChange={(e) => setDep(e.target.value)}
                     required
-                    className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-center outline-none focus:border-blue-400"
+                    className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-center outline-none focus:border-blue-400"
                   />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">
                     抵達時間
                   </label>
@@ -194,7 +194,7 @@ export function FlightModal({
                     value={arr}
                     onChange={(e) => setArr(e.target.value)}
                     required
-                    className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-center outline-none focus:border-blue-400"
+                    className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-sm font-bold text-center outline-none focus:border-blue-400"
                   />
                 </div>
               </div>

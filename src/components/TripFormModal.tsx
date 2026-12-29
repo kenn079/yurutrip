@@ -185,7 +185,7 @@ export function TripFormModal({
               </div>
 
               <div className="grid grid-cols-2 gap-3">
-                <div>
+                <div className="min-w-0">
                   <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">
                     出發日期
                   </label>
@@ -198,10 +198,10 @@ export function TripFormModal({
                       if (endDate < val) setEndDate(val);
                     }}
                     required
-                    className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-orange-400"
+                    className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-orange-400"
                   />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">
                     回程日期
                   </label>
@@ -211,7 +211,7 @@ export function TripFormModal({
                     min={startDate}
                     onChange={(e) => setEndDate(e.target.value)}
                     required
-                    className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-orange-400"
+                    className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-orange-400"
                   />
                 </div>
               </div>
@@ -231,14 +231,14 @@ export function TripFormModal({
               )}
 
               <div className="grid grid-cols-2 gap-3">
-                <div>
+                <div className="min-w-0">
                   <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">
                     主要幣別
                   </label>
                   <select
                     value={currency}
                     onChange={(e) => handleCurrencyChange(e.target.value as CurrencyCode)}
-                    className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-orange-400"
+                    className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-orange-400"
                   >
                     {CURRENCY_OPTIONS.map((c) => (
                       <option key={c.code} value={c.code}>
@@ -248,14 +248,14 @@ export function TripFormModal({
                   </select>
                 </div>
 
-                <div>
+                <div className="min-w-0">
                   <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">
                     翻譯按鈕語言
                   </label>
                   <select
                     value={translateLang}
                     onChange={(e) => setTranslateLang(e.target.value as TranslateLang)}
-                    className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-orange-400"
+                    className="w-full min-w-0 bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-orange-400"
                   >
                     {TRANSLATE_LANG_OPTIONS.map((opt) => (
                       <option key={opt.code} value={opt.code}>
