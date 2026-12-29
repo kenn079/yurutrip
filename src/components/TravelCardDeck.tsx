@@ -43,15 +43,28 @@ export function TravelCardDeck({
 
   const safeIndex = activeIndex % items.length;
 
-  const renderCard = (entry: TravelDeckItem, inDeck: boolean) =>
+  const renderCard = (
+    entry: TravelDeckItem,
+    inDeck: boolean,
+    isBehind = false,
+    peekOnly = false
+  ) =>
     entry.kind === 'flight' ? (
-      <FlightCard flight={entry.data} onEdit={onEditFlight} inDeck={inDeck} />
+      <FlightCard
+        flight={entry.data}
+        onEdit={onEditFlight}
+        inDeck={inDeck}
+        isBehind={isBehind}
+        peekOnly={peekOnly}
+      />
     ) : (
       <LodgingCard
         lodging={entry.data}
         selectedDate={selectedDate}
         onEdit={onEditLodging}
         inDeck={inDeck}
+        isBehind={isBehind}
+        peekOnly={peekOnly}
       />
     );
 
@@ -96,42 +109,50 @@ export function TravelCardDeck({
   };
 
   const nextItem = items[(safeIndex + 1) % items.length];
+  const isSwiping = dragX !== 0;
 
   return (
     <div className="mb-5 select-none">
-      <div className="relative pb-5 pr-2.5">
+      <div className="relative" style={{ marginBottom: items.length >= 3 ? 14 : 9 }}>
         {items.map((entry, idx) => {
           const offset = (idx - safeIndex + items.length) % items.length;
           const isFront = offset === 0;
           const key = `${entry.kind}-${entry.data.id}`;
 
           let transform: string;
+          let transformOrigin: string;
           let opacity: number;
           let zIndex: number;
           let positionClass: string;
 
           if (offset === 0) {
-            const tilt = 0.6 + dragX * 0.03;
+            const tilt = dragX * 0.025;
             transform = `translate3d(${dragX}px, 0px, 0) scale(1) rotate(${tilt}deg)`;
+            transformOrigin = '50% 50%';
             opacity = 1;
             zIndex = 30;
             positionClass = 'relative cursor-pointer touch-pan-y';
           } else if (offset === 1) {
-            transform = 'translate3d(8px, 12px, 0) scale(0.965) rotate(-2deg)';
+            transform = 'translate3d(0px, 6px, 0) scale(0.968)';
+            transformOrigin = '50% 100%';
             opacity = 0.96;
             zIndex = 20;
-            positionClass = 'absolute inset-x-0 top-0 cursor-pointer';
+            positionClass = 'absolute inset-0 cursor-pointer';
           } else if (offset === 2) {
-            transform = 'translate3d(14px, 22px, 0) scale(0.93) rotate(2.2deg)';
-            opacity = 0.85;
+            transform = 'translate3d(0px, 11px, 0) scale(0.936)';
+            transformOrigin = '50% 100%';
+            opacity = 0.88;
             zIndex = 10;
-            positionClass = 'absolute inset-x-0 top-0 cursor-pointer';
+            positionClass = 'absolute inset-0 cursor-pointer';
           } else {
-            transform = 'translate3d(14px, 22px, 0) scale(0.9) rotate(0deg)';
+            transform = 'translate3d(0px, 11px, 0) scale(0.91)';
+            transformOrigin = '50% 100%';
             opacity = 0;
             zIndex = 0;
-            positionClass = 'absolute inset-x-0 top-0 pointer-events-none';
+            positionClass = 'absolute inset-0 pointer-events-none';
           }
+
+          const peekOnly = !isFront && !(offset === 1 && isSwiping);
 
           const transition =
             isFront && dragX !== 0
@@ -141,7 +162,14 @@ export function TravelCardDeck({
           return (
             <div
               key={key}
-              style={{ transform, opacity, zIndex, transition, willChange: 'transform' }}
+              style={{
+                transform,
+                transformOrigin,
+                opacity,
+                zIndex,
+                transition,
+                willChange: 'transform',
+              }}
               className={positionClass}
               aria-label={isFront ? '點擊或滑動切換下一張卡片' : '切換至此卡片'}
               onPointerDown={
@@ -218,7 +246,7 @@ export function TravelCardDeck({
                 }
               }}
             >
-              {renderCard(entry, true)}
+              {renderCard(entry, true, !isFront, peekOnly)}
             </div>
           );
         })}

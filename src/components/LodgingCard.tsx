@@ -6,6 +6,8 @@ interface LodgingCardProps {
   selectedDate: string;
   onEdit: (lodging: LodgingInfo) => void;
   inDeck?: boolean;
+  isBehind?: boolean;
+  peekOnly?: boolean;
 }
 
 export function LodgingCard({
@@ -13,6 +15,8 @@ export function LodgingCard({
   selectedDate,
   onEdit,
   inDeck = false,
+  isBehind = false,
+  peekOnly = false,
 }: LodgingCardProps) {
   const nights = Math.max(0, diffDays(lodging.checkInDate, lodging.checkOutDate));
   const stayLabel =
@@ -34,17 +38,25 @@ export function LodgingCard({
     );
   };
 
+  const layoutClass = !inDeck
+    ? 'mb-5 transform -rotate-1 hover:rotate-0 transition-transform duration-300 shadow-sm'
+    : isBehind
+      ? 'h-full shadow-sm'
+      : 'shadow-[0_6px_14px_-4px_rgba(15,23,42,0.12)]';
+
+  const contentVisibilityClass = peekOnly ? 'opacity-0' : 'opacity-100';
+
   return (
     <div
-      className={`${
-        inDeck ? '' : 'mb-5 transform -rotate-1 hover:rotate-0 transition-transform duration-300'
-      } bg-white border-4 border-double border-emerald-200 rounded-2xl p-4 shadow-sm relative overflow-hidden`}
+      className={`${layoutClass} bg-white border-4 border-double border-emerald-200 rounded-2xl p-4 relative overflow-hidden`}
     >
       {/* 四角裝飾（與航班卡呼應的露營森林綠） */}
       <div className="absolute top-0 left-0 w-8 h-8 bg-emerald-100 rounded-br-2xl z-0" />
       <div className="absolute bottom-0 right-0 w-8 h-8 bg-emerald-100 rounded-tl-2xl z-0" />
 
-      <div className="flex justify-between items-start mb-1.5 relative z-10 gap-2">
+      <div
+        className={`flex justify-between items-start mb-1.5 relative z-10 gap-2 ${contentVisibilityClass} transition-opacity duration-150`}
+      >
         <div className="flex items-center gap-1.5 flex-wrap">
           <span className="bg-emerald-500 text-white text-[10px] font-bold px-2 py-1 rounded-md flex items-center shadow-sm">
             <i
@@ -89,11 +101,15 @@ export function LodgingCard({
       </div>
 
       {/* 使用 h2 以避免影響既有測試以 h3 查詢行程項目 */}
-      <h2 className="text-base font-black text-slate-700 truncate mb-2 relative z-10 px-1">
+      <h2
+        className={`text-base font-black text-slate-700 truncate mb-2 relative z-10 px-1 ${contentVisibilityClass} transition-opacity duration-150`}
+      >
         {lodging.name}
       </h2>
 
-      <div className="flex justify-between items-center px-2 relative z-10">
+      <div
+        className={`flex justify-between items-center px-2 relative z-10 ${contentVisibilityClass} transition-opacity duration-150`}
+      >
         <div className="text-center w-1/3">
           <p className="text-[10px] font-bold text-emerald-500 tracking-wider">CHECK-IN</p>
           <p className="text-lg font-black text-slate-700 leading-tight">

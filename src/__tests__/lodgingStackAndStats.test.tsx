@@ -17,12 +17,22 @@ describe('Stacked Lodging + Flight card deck & Expense Stats/Budget modal', () =
     expect(screen.getByText('本栖湖浩庵露營場 湖畔營位')).toBeInTheDocument();
     expect(screen.getByText('1 / 2')).toBeInTheDocument();
 
+    // Behind card stays clamped to front card height with a compact 6px bottom peek
+    const initialBehindWrapper = screen.getByLabelText('切換至此卡片');
+    expect(initialBehindWrapper).toHaveClass('inset-0');
+    expect(initialBehindWrapper.style.transform).toContain('translate3d(0px, 6px, 0) scale(0.968)');
+    expect(initialBehindWrapper.firstElementChild).toHaveClass('h-full');
+
     // Clicking the stack indicator cycles to card 2 / 2 (lodging card on front)
     await user.click(screen.getByRole('button', { name: /1 \/ 2/ }));
     expect(screen.getByText('2 / 2')).toBeInTheDocument();
     expect(
       screen.getByRole('tab', { name: /第 2 張卡片（住宿）/ })
     ).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByLabelText('點擊或滑動切換下一張卡片').firstElementChild).not.toHaveClass(
+      'h-full'
+    );
+    expect(screen.getByLabelText('切換至此卡片').firstElementChild).toHaveClass('h-full');
 
     // Open unified "+ 卡片" modal, switch to 住宿卡, add a new hotel
     await user.click(screen.getByRole('button', { name: /\+ 卡片/ }));
