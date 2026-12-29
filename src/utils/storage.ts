@@ -8,6 +8,7 @@ import {
   ITINERARY_CATEGORIES,
   ItineraryCategory,
   ItineraryItem,
+  LodgingInfo,
   MEMBER_COLORS,
   TRANSLATE_LANG_OPTIONS,
   TranslateLang,
@@ -139,6 +140,66 @@ export function normalizeTrip(raw: unknown, fallbackIndex = 0): Trip | null {
     }
   }
 
+  const lodgings: LodgingInfo[] = [];
+  if (Array.isArray(item.lodgings)) {
+    const seenLodgingIds = new Set<string>();
+    for (const l of item.lodgings) {
+      if (!l || typeof l !== 'object' || Array.isArray(l)) continue;
+      const rec = l as Record<string, unknown>;
+      if (
+        typeof rec.id !== 'string' ||
+        !rec.id.trim() ||
+        typeof rec.name !== 'string' ||
+        !rec.name.trim() ||
+        typeof rec.checkInDate !== 'string' ||
+        !DATE_RE.test(rec.checkInDate)
+      ) {
+        continue;
+      }
+      const id = rec.id.trim();
+      if (seenLodgingIds.has(id)) continue;
+      seenLodgingIds.add(id);
+      const checkInDate = rec.checkInDate;
+      const rawOut =
+        typeof rec.checkOutDate === 'string' && DATE_RE.test(rec.checkOutDate)
+          ? rec.checkOutDate
+          : checkInDate;
+      const checkOutDate = rawOut < checkInDate ? checkInDate : rawOut;
+      lodgings.push({
+        id,
+        checkInDate,
+        checkOutDate,
+        type: typeof rec.type === 'string' && rec.type.trim() ? rec.type.trim() : '飯店',
+        name: rec.name.trim(),
+        checkInTime:
+          typeof rec.checkInTime === 'string' && rec.checkInTime.trim()
+            ? rec.checkInTime.trim()
+            : '15:00',
+        checkOutTime:
+          typeof rec.checkOutTime === 'string' && rec.checkOutTime.trim()
+            ? rec.checkOutTime.trim()
+            : '11:00',
+        ...(typeof rec.address === 'string' && rec.address.trim()
+          ? { address: rec.address.trim() }
+          : {}),
+        ...(typeof rec.confirmationCode === 'string' && rec.confirmationCode.trim()
+          ? { confirmationCode: rec.confirmationCode.trim() }
+          : {}),
+      });
+    }
+  }
+
+  let budgetTWD: number | null | undefined;
+  if (item.budgetTWD === null) {
+    budgetTWD = null;
+  } else if (
+    typeof item.budgetTWD === 'number' &&
+    Number.isFinite(item.budgetTWD) &&
+    item.budgetTWD > 0
+  ) {
+    budgetTWD = Math.round(item.budgetTWD);
+  }
+
   const itinerary: Record<string, ItineraryItem[]> = {};
   if (item.itinerary && typeof item.itinerary === 'object' && !Array.isArray(item.itinerary)) {
     const rawIt = item.itinerary as Record<string, unknown>;
@@ -255,6 +316,8 @@ export function normalizeTrip(raw: unknown, fallbackIndex = 0): Trip | null {
     ...(customRates ? { customRates } : {}),
     translateLang,
     flights,
+    lodgings,
+    ...(budgetTWD !== undefined ? { budgetTWD } : {}),
     itinerary,
     expenses,
     members,

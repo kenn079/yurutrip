@@ -28,6 +28,7 @@ import {
   FlightInfo,
   FriendRequest,
   ItineraryItem,
+  LodgingInfo,
   MEMBER_COLORS,
   TranslateLang,
   Trip,
@@ -705,6 +706,16 @@ export function useTripStore(
             date: remapDate(f.date),
           }));
 
+          const nextLodgings = (t.lodgings || []).map((l) => {
+            const mappedIn = remapDate(l.checkInDate);
+            const rawMappedOut = remapDate(l.checkOutDate);
+            return {
+              ...l,
+              checkInDate: mappedIn,
+              checkOutDate: rawMappedOut < mappedIn ? mappedIn : rawMappedOut,
+            };
+          });
+
           const nextItinerary: Record<string, ItineraryItem[]> = {};
           const sortedItKeys = Object.keys(t.itinerary || {}).sort();
           for (const key of sortedItKeys) {
@@ -733,6 +744,7 @@ export function useTripStore(
                   : t.exchangeRate,
             translateLang: patch.translateLang,
             flights: nextFlights,
+            lodgings: nextLodgings,
             itinerary: nextItinerary,
             expenses: nextExpenses,
           };
@@ -745,6 +757,7 @@ export function useTripStore(
           exchangeRate: next.exchangeRate,
           translateLang: next.translateLang,
           flights: next.flights,
+          lodgings: next.lodgings || [],
           itinerary: next.itinerary,
           expenses: next.expenses,
         })
@@ -987,6 +1000,99 @@ export function useTripStore(
       }
     },
     [mutateActiveTrip, persistTrip, onToast]
+  );
+
+  // ---------- 住宿 ----------
+
+  const saveLodging = useCallback(
+    (lodging: Omit<LodgingInfo, 'id'> & { id?: string }) => {
+      const resolvedId = lodging.id || generateId('lg');
+      const safeCheckOut =
+        lodging.checkOutDate < lodging.checkInDate ? lodging.checkInDate : lodging.checkOutDate;
+      const nextLodging: LodgingInfo = {
+        ...lodging,
+        id: resolvedId,
+        checkOutDate: safeCheckOut,
+      };
+      mutateActiveTrip(
+        (t) => {
+          const list = [...(t.lodgings || [])];
+          const idx = list.findIndex((l) => l.id === resolvedId);
+          if (idx !== -1) {
+            list[idx] = nextLodging;
+          } else {
+            list.push(nextLodging);
+          }
+          return { ...t, lodgings: list };
+        },
+        (next) => ({ lodgings: next.lodgings || [] })
+      );
+      onToast(lodging.id ? '住宿卡已更新' : '已新增住宿卡', 'success');
+    },
+    [mutateActiveTrip, onToast]
+  );
+
+  const deleteLodging = useCallback(
+    (lodgingId: string) => {
+      const currentTrip =
+        tripsRef.current.find((t) => t.id === activeTripIdRef.current) ?? tripsRef.current[0];
+      if (!currentTrip) return;
+      const targetTripId = currentTrip.id;
+      const lodgings = currentTrip.lodgings || [];
+      const idx = lodgings.findIndex((l) => l.id === lodgingId);
+      const removed = idx >= 0 ? lodgings[idx] : null;
+      mutateActiveTrip(
+        (t) => ({
+          ...t,
+          lodgings: (t.lodgings || []).filter((l) => l.id !== lodgingId),
+        }),
+        (next) => ({ lodgings: next.lodgings || [] })
+      );
+      if (removed) {
+        onToast('已刪除住宿卡', 'info', {
+          label: '復原',
+          onClick: () => {
+            const target = tripsRef.current.find((t) => t.id === targetTripId);
+            if (!target) return;
+            const list = [...(target.lodgings || [])];
+            if (list.some((l) => l.id === removed.id)) return;
+            list.splice(Math.min(idx, list.length), 0, removed);
+            const updatedAt = nextMonotonicNow();
+            void persistTrip(
+              { ...target, lodgings: list, updatedAt },
+              {
+                oldTripId: targetTripId,
+                patch: { lodgings: list, updatedAt },
+                overlay: (t) => {
+                  const nextList = [...(t.lodgings || [])];
+                  if (nextList.some((l) => l.id === removed.id)) return t;
+                  nextList.splice(Math.min(idx, nextList.length), 0, removed);
+                  return { ...t, lodgings: nextList, updatedAt };
+                },
+              }
+            );
+          },
+        });
+      } else {
+        onToast('已刪除住宿卡', 'info');
+      }
+    },
+    [mutateActiveTrip, persistTrip, onToast]
+  );
+
+  const updateTripBudget = useCallback(
+    (budgetTWD: number | null) => {
+      const nextBudget =
+        budgetTWD !== null && Number.isFinite(budgetTWD) && budgetTWD > 0
+          ? Math.round(budgetTWD)
+          : null;
+      mutateActiveTrip(
+        (t) => ({ ...t, budgetTWD: nextBudget }),
+        (next) => ({ budgetTWD: next.budgetTWD ?? null })
+      );
+      onToast(nextBudget ? '已更新旅程預算 △' : '已清除旅程預算', 'success');
+    },
+    [mutateActiveTrip, onToast]
   );
 
   // ---------- 行程節點 ----------
@@ -1783,9 +1889,12 @@ export function useTripStore(
     duplicateTrip,
     deleteOrLeaveTrip,
     importTrips,
-    // 航班與行程
+    // 航班、住宿與行程
     saveFlight,
     deleteFlight,
+    saveLodging,
+    deleteLodging,
+    updateTripBudget,
     saveItineraryItem,
     deleteItineraryItem,
     reorderItinerary,

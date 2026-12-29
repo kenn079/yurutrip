@@ -3,11 +3,16 @@ import { FlightInfo } from '../types/trip';
 interface FlightCardProps {
   flight: FlightInfo;
   onEdit: (flight: FlightInfo) => void;
+  inDeck?: boolean;
 }
 
-export function FlightCard({ flight, onEdit }: FlightCardProps) {
+export function FlightCard({ flight, onEdit, inDeck = false }: FlightCardProps) {
   return (
-    <div className="mb-5 bg-white border-4 border-double border-blue-200 rounded-2xl p-4 shadow-sm relative overflow-hidden transform rotate-1 hover:rotate-0 transition-transform duration-300">
+    <div
+      className={`${
+        inDeck ? '' : 'mb-5 transform rotate-1 hover:rotate-0 transition-transform duration-300'
+      } bg-white border-4 border-double border-blue-200 rounded-2xl p-4 shadow-sm relative overflow-hidden`}
+    >
       {/* 四角裝飾（還原 sample/index.html） */}
       <div className="absolute top-0 left-0 w-8 h-8 bg-blue-100 rounded-br-2xl z-0" />
       <div className="absolute bottom-0 right-0 w-8 h-8 bg-blue-100 rounded-tl-2xl z-0" />
@@ -30,7 +35,10 @@ export function FlightCard({ flight, onEdit }: FlightCardProps) {
           </span>
           <button
             type="button"
-            onClick={() => onEdit(flight)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onEdit(flight);
+            }}
             aria-label="編輯航班"
             className="w-6 h-6 rounded-full bg-blue-50 text-blue-400 hover:bg-blue-100 hover:text-blue-600 flex items-center justify-center text-[10px] transition-colors"
           >

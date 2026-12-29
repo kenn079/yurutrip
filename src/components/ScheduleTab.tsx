@@ -21,12 +21,13 @@ import {
   getCategoryBadgeClass,
   getCategoryBorderClass,
   ItineraryItem,
+  LodgingInfo,
   Trip,
 } from '../types/trip';
 import { formatShortDate, generateTripDates, TripDateInfo } from '../utils/date';
 import { buildGoogleMapsRouteUrl, isItinerarySortedByTime } from '../utils/itinerary';
-import { FlightCard } from './FlightCard';
-import { FlightModal } from './FlightModal';
+import { TravelCardDeck, TravelDeckItem } from './TravelCardDeck';
+import { TravelCardModal } from './TravelCardModal';
 import { ItineraryModal } from './ItineraryModal';
 import { ConfirmModal } from './ConfirmModal';
 import { EmptyScheduleIllustration } from './EmptyIllustrations';
@@ -168,6 +169,8 @@ interface ScheduleTabProps {
   dates?: TripDateInfo[];
   onSaveFlight: (flight: Omit<FlightInfo, 'id'> & { id?: string }) => void;
   onDeleteFlight: (flightId: string) => void;
+  onSaveLodging?: (lodging: Omit<LodgingInfo, 'id'> & { id?: string }) => void;
+  onDeleteLodging?: (lodgingId: string) => void;
   onSaveItem: (item: Omit<ItineraryItem, 'id'> & { id?: string; targetDate?: string }) => void;
   onDeleteItem: (itemId: string) => void;
   onReorder: (items: ItineraryItem[]) => void;
@@ -182,6 +185,8 @@ export function ScheduleTab({
   dates,
   onSaveFlight,
   onDeleteFlight,
+  onSaveLodging,
+  onDeleteLodging,
   onSaveItem,
   onDeleteItem,
   onReorder,
@@ -191,8 +196,9 @@ export function ScheduleTab({
 }: ScheduleTabProps) {
   const [itineraryModalOpen, setItineraryModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<ItineraryItem | null>(null);
-  const [flightModalOpen, setFlightModalOpen] = useState(false);
+  const [cardModalOpen, setCardModalOpen] = useState(false);
   const [editingFlight, setEditingFlight] = useState<FlightInfo | null>(null);
+  const [editingLodging, setEditingLodging] = useState<LodgingInfo | null>(null);
   const [deletingItem, setDeletingItem] = useState<ItineraryItem | null>(null);
   const [movingItem, setMovingItem] = useState<ItineraryItem | null>(null);
 
@@ -204,6 +210,22 @@ export function ScheduleTab({
   const dayFlights = useMemo(
     () => (trip.flights || []).filter((f) => f.date === selectedDate),
     [trip.flights, selectedDate]
+  );
+
+  const dayLodgings = useMemo(
+    () =>
+      (trip.lodgings || []).filter(
+        (l) => l.checkInDate <= selectedDate && selectedDate <= l.checkOutDate
+      ),
+    [trip.lodgings, selectedDate]
+  );
+
+  const deckItems = useMemo<TravelDeckItem[]>(
+    () => [
+      ...dayFlights.map((data) => ({ kind: 'flight' as const, data })),
+      ...dayLodgings.map((data) => ({ kind: 'lodging' as const, data })),
+    ],
+    [dayFlights, dayLodgings]
   );
 
   const dayItinerary = useMemo(
@@ -234,17 +256,21 @@ export function ScheduleTab({
 
   return (
     <div className="p-4 pb-24 max-w-lg mx-auto w-full">
-      {/* 當日航班登機證卡片 */}
-      {dayFlights.map((flight) => (
-        <FlightCard
-          key={flight.id}
-          flight={flight}
-          onEdit={(fl) => {
-            setEditingFlight(fl);
-            setFlightModalOpen(true);
-          }}
-        />
-      ))}
+      {/* 當日航班與住宿疊放卡片（點擊或左右滑動切換） */}
+      <TravelCardDeck
+        items={deckItems}
+        selectedDate={selectedDate}
+        onEditFlight={(fl) => {
+          setEditingLodging(null);
+          setEditingFlight(fl);
+          setCardModalOpen(true);
+        }}
+        onEditLodging={(lg) => {
+          setEditingFlight(null);
+          setEditingLodging(lg);
+          setCardModalOpen(true);
+        }}
+      />
 
       <div className="flex justify-between items-end mb-3 px-1 gap-2">
         <h2 className="text-lg font-bold text-slate-700 flex items-center">
@@ -257,11 +283,12 @@ export function ScheduleTab({
             type="button"
             onClick={() => {
               setEditingFlight(null);
-              setFlightModalOpen(true);
+              setEditingLodging(null);
+              setCardModalOpen(true);
             }}
             className="text-[11px] font-bold text-blue-500 bg-white px-2.5 py-1 rounded-full border border-blue-100 shadow-sm hover:bg-blue-50 transition-colors"
           >
-            <i className="fa-solid fa-plane mr-1" />+ 航班
+            <i className="fa-solid fa-layer-group mr-1" />+ 卡片
           </button>
           <button
             type="button"
@@ -350,13 +377,16 @@ export function ScheduleTab({
         onClose={() => setItineraryModalOpen(false)}
       />
 
-      <FlightModal
-        open={flightModalOpen}
+      <TravelCardModal
+        open={cardModalOpen}
         defaultDate={selectedDate}
         initialFlight={editingFlight}
-        onSave={onSaveFlight}
-        onDelete={onDeleteFlight}
-        onClose={() => setFlightModalOpen(false)}
+        initialLodging={editingLodging}
+        onSaveFlight={onSaveFlight}
+        onDeleteFlight={onDeleteFlight}
+        onSaveLodging={(lg) => onSaveLodging?.(lg)}
+        onDeleteLodging={onDeleteLodging}
+        onClose={() => setCardModalOpen(false)}
       />
 
       {/* 跨日搬移選擇器 */}

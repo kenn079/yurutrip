@@ -181,7 +181,7 @@ describe('Creating a new trip preserves all previous trips across local and clou
     expect(screen.getAllByText('晴空塔夜景')).toHaveLength(1);
 
     // 2. 新增航班「CI100」-> 只能出現 1 筆
-    await user.click(screen.getByRole('button', { name: /\+ 航班/ }));
+    await user.click(screen.getByRole('button', { name: /\+ 卡片/ }));
     await user.type(screen.getByPlaceholderText(/BR132/), 'CI100');
     await user.click(screen.getByRole('button', { name: '儲存' }));
     await new Promise((resolve) => setTimeout(resolve, 60));

@@ -1,0 +1,72 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import App from '../App';
+
+describe('Stacked Lodging + Flight card deck & Expense Stats/Budget modal', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it('stacks the demo lodging card behind the flight card and switches on click/dot, and adds a new lodging via + 卡片', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Both flight (JX800) and stacked lodging (本栖湖浩庵露營場 湖畔營位) exist on Day 1
+    expect(screen.getByText('JX800')).toBeInTheDocument();
+    expect(screen.getByText('本栖湖浩庵露營場 湖畔營位')).toBeInTheDocument();
+    expect(screen.getByText('1 / 2')).toBeInTheDocument();
+
+    // Clicking the stack indicator cycles to card 2 / 2 (lodging card on front)
+    await user.click(screen.getByRole('button', { name: /1 \/ 2/ }));
+    expect(screen.getByText('2 / 2')).toBeInTheDocument();
+    expect(
+      screen.getByRole('tab', { name: /第 2 張卡片（住宿）/ })
+    ).toHaveAttribute('aria-selected', 'true');
+
+    // Open unified "+ 卡片" modal, switch to 住宿卡, add a new hotel
+    await user.click(screen.getByRole('button', { name: /\+ 卡片/ }));
+    await user.click(screen.getByRole('button', { name: /住宿卡/ }));
+    await user.type(
+      screen.getByPlaceholderText('例如：本栖湖浩庵露營場 / 河口湖飯店'),
+      '河口湖湖畔飯店'
+    );
+    await user.click(screen.getByRole('button', { name: '儲存' }));
+
+    expect(screen.getAllByText('河口湖湖畔飯店')).toHaveLength(1);
+    expect(screen.getByText(/\/ 3/)).toBeInTheDocument();
+  });
+
+  it('opens centered ExpenseStatsModal with animated pie chart and updates trip budget progress', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: /記帳/ }));
+    const triggerBtn = await screen.findByRole('button', { name: /花費統計 & 預算/ });
+    // Demo trip: grandTotal = 3906, budget = 10000 -> 39%
+    expect(triggerBtn).toHaveTextContent('39%');
+
+    await user.click(triggerBtn);
+    const dialog = await screen.findByRole('dialog', { name: '花費統計與預算' });
+
+    expect(within(dialog).getByRole('img', { name: '各分類花費圓餅圖' })).toBeInTheDocument();
+    expect(within(dialog).getByText('旅程預算進度')).toBeInTheDocument();
+    expect(within(dialog).getByText('39%')).toBeInTheDocument();
+    expect(within(dialog).getByText(/剩餘可用 NT\$ 6,094/)).toBeInTheDocument();
+    // Category breakdown rows
+    expect(within(dialog).getByText('行')).toBeInTheDocument();
+    expect(within(dialog).getByText('住')).toBeInTheDocument();
+    expect(within(dialog).getByText('樂')).toBeInTheDocument();
+    expect(within(dialog).getByText('食')).toBeInTheDocument();
+
+    // Update budget to NT$ 3,000 -> exceeds budget
+    await user.click(within(dialog).getByRole('button', { name: '修改' }));
+    const budgetInput = within(dialog).getByLabelText('旅程總預算');
+    await user.clear(budgetInput);
+    await user.type(budgetInput, '3000');
+    await user.click(within(dialog).getByRole('button', { name: '儲存' }));
+
+    expect(within(dialog).getByText('130%')).toBeInTheDocument();
+    expect(within(dialog).getByText(/已超支 NT\$ 906/)).toBeInTheDocument();
+  });
+});

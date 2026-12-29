@@ -290,6 +290,7 @@ export function convertLegacyBackupToTrip(
     exchangeRate,
     translateLang: 'ja',
     flights: Array.isArray(root.flights) ? (root.flights as FlightInfo[]) : defaultJapan2026Flights,
+    lodgings: [],
     itinerary,
     expenses,
     members,
@@ -341,6 +342,20 @@ export function createStarterDemoTrip(owner?: UserProfile | null): Trip {
         flightNumber: 'JX803',
       },
     ],
+    lodgings: [
+      {
+        id: 'lg_demo_koan',
+        checkInDate: '2026-08-14',
+        checkOutDate: '2026-08-16',
+        type: '露營場',
+        name: '本栖湖浩庵露營場 湖畔營位',
+        checkInTime: '14:00',
+        checkOutTime: '10:00',
+        address: '浩庵キャンプ場',
+        confirmationCode: 'CAMP-204',
+      },
+    ],
+    budgetTWD: 10000,
     itinerary: {
       '2026-08-14': [
         {
@@ -611,6 +626,7 @@ export function createNewTrip(input: CreateTripInput, owner?: UserProfile | null
           : currencyMeta.defaultRate,
     translateLang: input.translateLang ?? currencyMeta.suggestedLang,
     flights: [],
+    lodgings: [],
     itinerary: {},
     expenses: [],
     members: [meMember],

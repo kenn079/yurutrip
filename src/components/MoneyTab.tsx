@@ -17,6 +17,7 @@ import {
   formatSettlementShareText,
   toTWD,
 } from '../utils/settlement';
+import { ExpenseStatsModal } from './ExpenseStatsModal';
 import { AllSettledIllustration, EmptyExpensesIllustration } from './EmptyIllustrations';
 
 export interface ExpenseDraft {
@@ -32,6 +33,7 @@ interface MoneyTabProps {
   onConsumeDraft?: () => void;
   onUpdateExchangeRate: (rate: number) => void;
   onUpdateCustomRate?: (code: CurrencyCode, rate: number) => void;
+  onUpdateBudget?: (budgetTWD: number | null) => void;
   onSaveExpense: (expense: Omit<ExpenseRecord, 'id' | 'createdAt'> & { id?: string }) => void;
   onDeleteExpense: (expenseId: string) => void;
   onMarkTransferSettled: (fromId: string, toId: string, amountTWD: number) => void;
@@ -45,6 +47,7 @@ export function MoneyTab({
   onConsumeDraft,
   onUpdateExchangeRate,
   onUpdateCustomRate,
+  onUpdateBudget,
   onSaveExpense,
   onDeleteExpense,
   onMarkTransferSettled,
@@ -52,6 +55,7 @@ export function MoneyTab({
 }: MoneyTabProps) {
   const [subTab, setSubTab] = useState<'records' | 'settlement'>('records');
   const [listFilter, setListFilter] = useState<'day' | 'all'>('day');
+  const [statsModalOpen, setStatsModalOpen] = useState(false);
 
   // 匯率輸入字串狀態（避免輸入小數時被立即轉回數字）
   const [rateInput, setRateInput] = useState<string>(String(trip.exchangeRate));
@@ -394,98 +398,120 @@ export function MoneyTab({
           </div>
         </div>
 
-        {(trip.currency !== 'TWD' || secondaryCurrencies.length > 0) && (
-          <div className="mt-4 pt-3 border-t border-orange-200/50 space-y-2 text-xs">
-            {trip.currency !== 'TWD' && (
-              <div className="flex items-center gap-3">
-                <span className="text-slate-400 font-bold">匯率設定</span>
-                <div className="flex items-center bg-white rounded-full px-3 py-1 border border-orange-100 shadow-sm">
-                  <span className="mr-2 text-slate-400 font-mono">1 {trip.currency} =</span>
+        <div className="mt-3.5 pt-3 border-t border-orange-200/50 space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setStatsModalOpen(true)}
+              className="inline-flex items-center gap-1.5 bg-white hover:bg-orange-50 text-slate-700 font-black px-3 py-1.5 rounded-full border border-orange-200 shadow-sm active:scale-95 transition-all"
+            >
+              <i className="fa-solid fa-chart-pie text-orange-400" />
+              花費統計 & 預算
+              {trip.budgetTWD && trip.budgetTWD > 0 && (
+                <span
+                  className={`ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                    totals.grandTotalTWD >= trip.budgetTWD
+                      ? 'bg-red-100 text-red-600'
+                      : totals.grandTotalTWD / trip.budgetTWD >= 0.75
+                        ? 'bg-amber-100 text-amber-700'
+                        : 'bg-emerald-100 text-emerald-700'
+                  }`}
+                >
+                  {Math.round((totals.grandTotalTWD / trip.budgetTWD) * 100)}%
+                </span>
+              )}
+            </button>
+          </div>
+
+          {trip.currency !== 'TWD' && (
+            <div className="flex items-center gap-3">
+              <span className="text-slate-400 font-bold">匯率設定</span>
+              <div className="flex items-center bg-white rounded-full px-3 py-1 border border-orange-100 shadow-sm">
+                <span className="mr-2 text-slate-400 font-mono">1 {trip.currency} =</span>
+                <input
+                  type="number"
+                  value={rateInput}
+                  step="any"
+                  min="0.0001"
+                  onFocus={() => {
+                    rateFocusedRef.current = true;
+                  }}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setRateInput(val);
+                    if (val.trim() !== '') {
+                      const parsed = Number(val);
+                      if (Number.isFinite(parsed) && parsed > 0) {
+                        onUpdateExchangeRate(parsed);
+                      }
+                    }
+                  }}
+                  onBlur={() => {
+                    rateFocusedRef.current = false;
+                    const parsed = Number(rateInput);
+                    if (rateInput.trim() === '' || !Number.isFinite(parsed) || parsed <= 0) {
+                      setRateInput(String(trip.exchangeRate));
+                    } else {
+                      setRateInput(String(parsed));
+                    }
+                  }}
+                  className="w-20 bg-transparent text-orange-500 font-black text-center outline-none border-b border-transparent focus:border-orange-300"
+                />
+                <span className="ml-2 text-slate-400 font-mono">TWD</span>
+              </div>
+            </div>
+          )}
+
+          {secondaryCurrencies.map((code) => {
+            const fallbackRate = trip.customRates?.[code] ?? CURRENCY_MAP[code]?.defaultRate ?? 1;
+            return (
+              <div key={code} className="flex items-center gap-3">
+                <span className="text-slate-400 font-bold">其他幣別</span>
+                <div className="flex items-center bg-white rounded-full px-3 py-1 border border-purple-100 shadow-sm">
+                  <span className="mr-2 text-slate-400 font-mono">1 {code} =</span>
                   <input
                     type="number"
-                    value={rateInput}
+                    aria-label={`${code} 匯率`}
+                    value={secondaryRateInputs[code] ?? String(fallbackRate)}
                     step="any"
                     min="0.0001"
                     onFocus={() => {
-                      rateFocusedRef.current = true;
+                      focusedSecondaryRef.current = code;
                     }}
                     onChange={(e) => {
                       const val = e.target.value;
-                      setRateInput(val);
+                      setSecondaryRateInputs((prev) => ({ ...prev, [code]: val }));
                       if (val.trim() !== '') {
                         const parsed = Number(val);
                         if (Number.isFinite(parsed) && parsed > 0) {
-                          onUpdateExchangeRate(parsed);
+                          onUpdateCustomRate?.(code, parsed);
                         }
                       }
                     }}
                     onBlur={() => {
-                      rateFocusedRef.current = false;
-                      const parsed = Number(rateInput);
-                      if (rateInput.trim() === '' || !Number.isFinite(parsed) || parsed <= 0) {
-                        setRateInput(String(trip.exchangeRate));
+                      focusedSecondaryRef.current = null;
+                      const parsed = Number(secondaryRateInputs[code]);
+                      if (
+                        !secondaryRateInputs[code] ||
+                        !Number.isFinite(parsed) ||
+                        parsed <= 0
+                      ) {
+                        setSecondaryRateInputs((prev) => ({
+                          ...prev,
+                          [code]: String(fallbackRate),
+                        }));
                       } else {
-                        setRateInput(String(parsed));
+                        setSecondaryRateInputs((prev) => ({ ...prev, [code]: String(parsed) }));
                       }
                     }}
-                    className="w-20 bg-transparent text-orange-500 font-black text-center outline-none border-b border-transparent focus:border-orange-300"
+                    className="w-20 bg-transparent text-purple-600 font-black text-center outline-none border-b border-transparent focus:border-purple-300"
                   />
                   <span className="ml-2 text-slate-400 font-mono">TWD</span>
                 </div>
               </div>
-            )}
-
-            {secondaryCurrencies.map((code) => {
-              const fallbackRate = trip.customRates?.[code] ?? CURRENCY_MAP[code]?.defaultRate ?? 1;
-              return (
-                <div key={code} className="flex items-center gap-3">
-                  <span className="text-slate-400 font-bold">其他幣別</span>
-                  <div className="flex items-center bg-white rounded-full px-3 py-1 border border-purple-100 shadow-sm">
-                    <span className="mr-2 text-slate-400 font-mono">1 {code} =</span>
-                    <input
-                      type="number"
-                      aria-label={`${code} 匯率`}
-                      value={secondaryRateInputs[code] ?? String(fallbackRate)}
-                      step="any"
-                      min="0.0001"
-                      onFocus={() => {
-                        focusedSecondaryRef.current = code;
-                      }}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setSecondaryRateInputs((prev) => ({ ...prev, [code]: val }));
-                        if (val.trim() !== '') {
-                          const parsed = Number(val);
-                          if (Number.isFinite(parsed) && parsed > 0) {
-                            onUpdateCustomRate?.(code, parsed);
-                          }
-                        }
-                      }}
-                      onBlur={() => {
-                        focusedSecondaryRef.current = null;
-                        const parsed = Number(secondaryRateInputs[code]);
-                        if (
-                          !secondaryRateInputs[code] ||
-                          !Number.isFinite(parsed) ||
-                          parsed <= 0
-                        ) {
-                          setSecondaryRateInputs((prev) => ({
-                            ...prev,
-                            [code]: String(fallbackRate),
-                          }));
-                        } else {
-                          setSecondaryRateInputs((prev) => ({ ...prev, [code]: String(parsed) }));
-                        }
-                      }}
-                      className="w-20 bg-transparent text-purple-600 font-black text-center outline-none border-b border-transparent focus:border-purple-300"
-                    />
-                    <span className="ml-2 text-slate-400 font-mono">TWD</span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+            );
+          })}
+        </div>
       </div>
 
       {/* 子分頁切換：記帳明細 / 分帳結算 */}
@@ -1025,6 +1051,13 @@ export function MoneyTab({
           </div>
         </motion.div>
       )}
+      <ExpenseStatsModal
+        open={statsModalOpen}
+        trip={trip}
+        grandTotalTWD={totals.grandTotalTWD}
+        onUpdateBudget={onUpdateBudget}
+        onClose={() => setStatsModalOpen(false)}
+      />
     </div>
   );
 }

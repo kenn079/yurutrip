@@ -115,6 +115,8 @@ export default function App() {
                 dates={store.tripDates}
                 onSaveFlight={store.saveFlight}
                 onDeleteFlight={store.deleteFlight}
+                onSaveLodging={store.saveLodging}
+                onDeleteLodging={store.deleteLodging}
                 onSaveItem={store.saveItineraryItem}
                 onDeleteItem={store.deleteItineraryItem}
                 onReorder={store.reorderItinerary}
@@ -147,6 +149,7 @@ export default function App() {
                 onConsumeDraft={() => setExpenseDraft(null)}
                 onUpdateExchangeRate={store.updateExchangeRate}
                 onUpdateCustomRate={store.updateCustomCurrencyRate}
+                onUpdateBudget={store.updateTripBudget}
                 onSaveExpense={store.saveExpense}
                 onDeleteExpense={store.deleteExpense}
                 onMarkTransferSettled={store.markTransferSettled}

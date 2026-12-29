@@ -54,6 +54,18 @@ export interface FlightInfo {
   flightNumber?: string;
 }
 
+export interface LodgingInfo {
+  id: string;
+  checkInDate: string; // YYYY-MM-DD
+  checkOutDate: string; // YYYY-MM-DD (>= checkInDate)
+  type: string; // 飯店 / 民宿 / 露營場 / 溫泉旅館 / 青旅
+  name: string;
+  checkInTime: string; // HH:mm
+  checkOutTime: string; // HH:mm
+  address?: string;
+  confirmationCode?: string;
+}
+
 export interface ItineraryItem {
   id: string;
   time: string; // HH:mm
@@ -96,6 +108,8 @@ export interface Trip {
   customRates?: Partial<Record<CurrencyCode, number>>; // 非主幣別的自訂匯率
   translateLang: TranslateLang;
   flights: FlightInfo[];
+  lodgings?: LodgingInfo[];
+  budgetTWD?: number | null;
   itinerary: Record<string, ItineraryItem[]>;
   expenses: ExpenseRecord[];
   members: TripMember[];
@@ -157,6 +171,16 @@ export const EXPENSE_CATEGORIES: { value: ExpenseCategory; emoji: string }[] = [
   { value: '樂', emoji: '🎡' },
   { value: '其他', emoji: '💸' },
 ];
+
+export const EXPENSE_CATEGORY_COLORS: Record<ExpenseCategory, string> = {
+  食: '#F97316',
+  衣: '#EC4899',
+  住: '#10B981',
+  行: '#3B82F6',
+  育: '#8B5CF6',
+  樂: '#F59E0B',
+  其他: '#64748B',
+};
 
 export function getExpenseEmoji(cat: ExpenseCategory): string {
   return EXPENSE_CATEGORIES.find((c) => c.value === cat)?.emoji ?? '💸';
