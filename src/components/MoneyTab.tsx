@@ -428,7 +428,7 @@ export function MoneyTab({
                         setRateInput(String(parsed));
                       }
                     }}
-                    className="w-16 bg-transparent text-orange-500 font-black text-center outline-none border-b border-transparent focus:border-orange-300"
+                    className="w-20 bg-transparent text-orange-500 font-black text-center outline-none border-b border-transparent focus:border-orange-300"
                   />
                   <span className="ml-2 text-slate-400 font-mono">TWD</span>
                 </div>
@@ -477,7 +477,7 @@ export function MoneyTab({
                           setSecondaryRateInputs((prev) => ({ ...prev, [code]: String(parsed) }));
                         }
                       }}
-                      className="w-16 bg-transparent text-purple-600 font-black text-center outline-none border-b border-transparent focus:border-purple-300"
+                      className="w-20 bg-transparent text-purple-600 font-black text-center outline-none border-b border-transparent focus:border-purple-300"
                     />
                     <span className="ml-2 text-slate-400 font-mono">TWD</span>
                   </div>

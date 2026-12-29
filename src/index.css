@@ -2,12 +2,32 @@
 @tailwind components;
 @tailwind utilities;
 
+html,
+body {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 /* 搖曳露營風背景（完整還原 sample/index.html） */
 body {
   background-color: #fffbeb;
   background-image: radial-gradient(#e5e7eb 2px, transparent 2px);
   background-size: 20px 20px;
   -webkit-tap-highlight-color: transparent;
+}
+
+/* 手機觸控裝置防止輸入框聚焦時自動放大畫面（iOS Safari / WebView < 16px 會觸發放大） */
+@media (hover: none) and (pointer: coarse) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    font-size: 0.8125rem;
+  }
 }
 
 .scrollbar-hide::-webkit-scrollbar {
