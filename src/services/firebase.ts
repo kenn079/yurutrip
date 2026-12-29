@@ -1,6 +1,12 @@
 import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, Auth } from 'firebase/auth';
-import { getFirestore, Firestore } from 'firebase/firestore';
+import {
+  Firestore,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+} from 'firebase/firestore';
 
 const firebaseConfig = {
   apiKey:
@@ -23,8 +29,10 @@ const firebaseConfig = {
     import.meta.env.VITE_FIREBASE_MEASUREMENT_ID?.trim() || 'G-7E8DDQVJ8D',
 };
 
+const isFirebaseDisabled = import.meta.env.VITE_FIREBASE_DISABLED === 'true';
+
 export const isFirebaseConfigured = Boolean(
-  firebaseConfig.apiKey && firebaseConfig.projectId
+  !isFirebaseDisabled && firebaseConfig.apiKey && firebaseConfig.projectId
 );
 
 let app: FirebaseApp | null = null;
@@ -34,9 +42,28 @@ let googleProvider: GoogleAuthProvider | null = null;
 
 if (isFirebaseConfigured) {
   try {
-    app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
+    const existingApps = getApps();
+    if (existingApps.length > 0) {
+      app = existingApps[0];
+      db = getFirestore(app);
+    } else {
+      app = initializeApp(firebaseConfig);
+      if (typeof indexedDB !== 'undefined') {
+        try {
+          db = initializeFirestore(app, {
+            localCache: persistentLocalCache({
+              tabManager: persistentMultipleTabManager(),
+            }),
+          });
+        } catch (cacheErr) {
+          console.warn('[Firebase] 無法啟用 IndexedDB 離線快取，改用記憶體快取:', cacheErr);
+          db = getFirestore(app);
+        }
+      } else {
+        db = getFirestore(app);
+      }
+    }
     auth = getAuth(app);
-    db = getFirestore(app);
     googleProvider = new GoogleAuthProvider();
     googleProvider.setCustomParameters({ prompt: 'select_account' });
   } catch (err) {

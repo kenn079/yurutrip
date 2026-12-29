@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { FlightInfo } from '../types/trip';
 
@@ -26,9 +26,11 @@ export function FlightModal({
   const [to, setTo] = useState('NRT');
   const [dep, setDep] = useState('09:00');
   const [arr, setArr] = useState('13:20');
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     if (open) {
+      submittingRef.current = false;
       if (initialFlight) {
         setDate(initialFlight.date);
         setType(initialFlight.type);
@@ -51,7 +53,8 @@ export function FlightModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!date || !from.trim() || !to.trim()) return;
+    if (!date || !from.trim() || !to.trim() || !open || submittingRef.current) return;
+    submittingRef.current = true;
     onSave({
       id: initialFlight?.id,
       date,

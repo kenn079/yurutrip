@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FriendRequest, Trip, UserProfile } from '../types/trip';
+import { extractInviteCode } from '../utils/seedData';
+import { CloudLoginIllustration, EmptyFriendsIllustration } from './EmptyIllustrations';
 
 interface CompanionsTabProps {
   trip: Trip;
@@ -80,10 +82,14 @@ export function CompanionsTab({
 
   const handleJoinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inviteInput.trim()) return;
-    const joined = await onJoinByInviteCode(inviteInput);
+    const extracted = extractInviteCode(inviteInput);
+    if (!extracted) return;
+    const joined = await onJoinByInviteCode(extracted);
     if (joined) setInviteInput('');
   };
+
+  const isTripSyncedToCloud = isCloudMode && trip.memberUids.length > 0;
+  const isCurrentUserOwner = Boolean(trip.ownerUid && userProfile?.uid === trip.ownerUid);
 
   return (
     <div className="p-4 pb-24 max-w-lg mx-auto w-full space-y-4">
@@ -190,7 +196,11 @@ export function CompanionsTab({
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-slate-700 truncate flex items-center gap-1.5">
                       {m.name}
-                      {m.uid ? (
+                      {m.uid && m.uid === trip.ownerUid ? (
+                        <span className="text-[9px] font-bold bg-orange-50 text-orange-500 border border-orange-200 px-1.5 py-0.5 rounded">
+                          建立者
+                        </span>
+                      ) : m.uid ? (
                         <span className="text-[9px] font-bold bg-blue-50 text-blue-500 border border-blue-100 px-1.5 py-0.5 rounded">
                           Google
                         </span>
@@ -218,7 +228,7 @@ export function CompanionsTab({
                     <i className="fa-solid fa-pen" />
                   </button>
                   {trip.members.length > 1 &&
-                    !(m.uid && (m.uid === trip.ownerUid || m.uid === userProfile?.uid)) && (
+                    (!m.uid || (isCurrentUserOwner && m.uid !== trip.ownerUid)) && (
                       <button
                         type="button"
                         onClick={() => onRemoveMember(m.id)}
@@ -253,38 +263,59 @@ export function CompanionsTab({
 
         {/* 行程邀請碼與連結 */}
         <div className="pt-3 border-t border-orange-100/80 space-y-2">
-          <div className="flex items-center justify-between bg-blue-50/70 border border-blue-100 rounded-xl px-3 py-2.5">
-            <div>
-              <p className="text-[10px] font-bold text-blue-400">本行程邀請碼</p>
-              <p className="text-base font-black tracking-widest text-blue-600 font-mono">
-                {trip.inviteCode}
+          <div className="bg-blue-50/70 border border-blue-100 rounded-xl px-3 py-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-[10px] font-bold text-blue-400">本行程邀請碼</p>
+                <p
+                  className={`text-base font-black tracking-widest font-mono ${
+                    isTripSyncedToCloud ? 'text-blue-600' : 'text-slate-400'
+                  }`}
+                >
+                  {trip.inviteCode}
+                </p>
+              </div>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  disabled={!isTripSyncedToCloud}
+                  onClick={() => handleCopyText(trip.inviteCode, '邀請碼')}
+                  className="px-2.5 py-1.5 rounded-lg bg-white border border-blue-200 text-blue-500 text-[11px] font-bold hover:bg-blue-50 disabled:opacity-50 disabled:cursor-not-allowed disabled:text-slate-400 disabled:border-slate-200"
+                >
+                  複製代碼
+                </button>
+                <button
+                  type="button"
+                  disabled={!isTripSyncedToCloud}
+                  onClick={() => handleCopyText(inviteUrl, '邀請連結')}
+                  className="px-2.5 py-1.5 rounded-lg bg-blue-500 text-white text-[11px] font-bold hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed disabled:bg-slate-300"
+                >
+                  複製連結
+                </button>
+              </div>
+            </div>
+            {!isTripSyncedToCloud && (
+              <p className="text-[11px] font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                <i className="fa-solid fa-cloud-arrow-up mr-1 text-amber-500" />
+                請先於「行程設定」登入 Google 帳號同步行程，邀請碼與連結才會生效 △
               </p>
-            </div>
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                onClick={() => handleCopyText(trip.inviteCode, '邀請碼')}
-                className="px-2.5 py-1.5 rounded-lg bg-white border border-blue-200 text-blue-500 text-[11px] font-bold hover:bg-blue-50"
-              >
-                複製代碼
-              </button>
-              <button
-                type="button"
-                onClick={() => handleCopyText(inviteUrl, '邀請連結')}
-                className="px-2.5 py-1.5 rounded-lg bg-blue-500 text-white text-[11px] font-bold hover:bg-blue-600"
-              >
-                複製連結
-              </button>
-            </div>
+            )}
           </div>
 
           <form onSubmit={handleJoinSubmit} className="flex gap-2">
             <input
               type="text"
               value={inviteInput}
-              onChange={(e) => setInviteInput(e.target.value.toUpperCase())}
-              placeholder="輸入旅伴的行程邀請碼加入"
-              className="flex-1 bg-slate-50 border border-slate-200 px-3 py-2 rounded-xl text-xs font-mono font-bold uppercase outline-none focus:border-blue-300"
+              onChange={(e) => {
+                const raw = e.target.value;
+                setInviteInput(
+                  raw.includes('join=') || /^https?:\/\//i.test(raw.trim())
+                    ? extractInviteCode(raw)
+                    : raw.toUpperCase()
+                );
+              }}
+              placeholder="輸入旅伴的行程邀請碼或連結加入"
+              className="flex-1 bg-slate-50 border border-slate-200 px-3 py-2 rounded-xl text-xs font-mono font-bold outline-none focus:border-blue-300"
             />
             <button
               type="submit"
@@ -309,9 +340,12 @@ export function CompanionsTab({
         </h2>
 
         {!isCloudMode ? (
-          <p className="text-xs text-slate-400 py-3 text-center bg-slate-50 rounded-xl border border-dashed border-slate-200">
-            於「行程設定」登入 Google 帳號後，即可透過好友代碼或 Email 加旅伴好友 △
-          </p>
+          <div className="flex flex-col items-center justify-center text-center py-5 px-4 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+            <CloudLoginIllustration className="w-40 max-w-full h-auto mb-1.5 select-none pointer-events-none" />
+            <p className="text-xs font-medium text-slate-500 leading-relaxed max-w-[240px]">
+              於「行程設定」登入 Google 帳號後，即可透過好友代碼或 Email 加旅伴好友 △
+            </p>
+          </div>
         ) : (
           <>
             {userProfile && (
@@ -337,7 +371,7 @@ export function CompanionsTab({
                 type="text"
                 value={friendQuery}
                 onChange={(e) => setFriendQuery(e.target.value)}
-                placeholder="輸入好友代碼 (CAMP-XXXX) 或 Email"
+                placeholder="輸入好友代碼 (如 CAMP-XXXXXX) 或 Email"
                 className="flex-1 bg-slate-50 border border-slate-200 px-3 py-2.5 rounded-xl text-xs outline-none focus:border-pink-300"
               />
               <button
@@ -383,9 +417,12 @@ export function CompanionsTab({
 
             <div className="space-y-2 pt-1">
               {friends.length === 0 ? (
-                <p className="text-xs text-slate-400 text-center py-4 bg-slate-50 rounded-xl border border-dashed border-slate-200">
-                  還沒有好友喔，分享你的好友代碼邀請旅伴吧！
-                </p>
+                <div className="flex flex-col items-center justify-center text-center py-5 px-4 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                  <EmptyFriendsIllustration className="w-44 max-w-full h-auto mb-1.5 select-none pointer-events-none" />
+                  <p className="text-xs font-medium text-slate-500">
+                    還沒有好友喔，分享你的好友代碼邀請旅伴吧！
+                  </p>
+                </div>
               ) : (
                 friends.map((fr) => {
                   const inTrip = trip.memberUids.includes(fr.uid);

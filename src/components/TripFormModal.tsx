@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   CURRENCY_MAP,
@@ -9,6 +9,7 @@ import {
   Trip,
   UserProfile,
 } from '../types/trip';
+import { diffDays, getDefaultTripDateRange } from '../utils/date';
 
 interface TripFormModalProps {
   open: boolean;
@@ -32,6 +33,7 @@ interface TripFormModalProps {
     currency: CurrencyCode;
     exchangeRate: number;
     translateLang: TranslateLang;
+    shiftDates?: boolean;
   }) => void;
   onClose: () => void;
 }
@@ -55,16 +57,20 @@ export function TripFormModal({
   onClose,
 }: TripFormModalProps) {
   const [title, setTitle] = useState('');
-  const [startDate, setStartDate] = useState('2026-07-10');
-  const [endDate, setEndDate] = useState('2026-07-14');
+  const [startDate, setStartDate] = useState(() => getDefaultTripDateRange(5).startDate);
+  const [endDate, setEndDate] = useState(() => getDefaultTripDateRange(5).endDate);
   const [currency, setCurrency] = useState<CurrencyCode>('JPY');
   const [exchangeRateStr, setExchangeRateStr] = useState<string>('0.22');
   const [translateLang, setTranslateLang] = useState<TranslateLang>('ja');
+  const [shiftDates, setShiftDates] = useState(true);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     if (open) {
+      submittingRef.current = false;
       setAccountMenuOpen(false);
+      setShiftDates(true);
       if (mode === 'edit' && initialTrip) {
         setTitle(initialTrip.title);
         setStartDate(initialTrip.startDate);
@@ -73,9 +79,10 @@ export function TripFormModal({
         setExchangeRateStr(String(initialTrip.exchangeRate));
         setTranslateLang(initialTrip.translateLang);
       } else {
+        const defaults = getDefaultTripDateRange(5);
         setTitle('');
-        setStartDate('2026-07-10');
-        setEndDate('2026-07-14');
+        setStartDate(defaults.startDate);
+        setEndDate(defaults.endDate);
         setCurrency('JPY');
         setExchangeRateStr('0.22');
         setTranslateLang('ja');
@@ -99,9 +106,20 @@ export function TripFormModal({
     setTranslateLang(meta.suggestedLang);
   };
 
+  const hasDatedItems = Boolean(
+    mode === 'edit' &&
+      initialTrip &&
+      (Object.values(initialTrip.itinerary || {}).some((list) => list.length > 0) ||
+        (initialTrip.flights?.length ?? 0) > 0 ||
+        (initialTrip.expenses?.length ?? 0) > 0)
+  );
+  const startDateDelta =
+    mode === 'edit' && initialTrip ? diffDays(initialTrip.startDate, startDate) : 0;
+
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !startDate || !endDate) return;
+    if (!title.trim() || !startDate || !endDate || !open || submittingRef.current) return;
+    submittingRef.current = true;
     const parsedRate = Number(exchangeRateStr);
     onSubmit({
       title: title.trim(),
@@ -115,6 +133,7 @@ export function TripFormModal({
             ? parsedRate
             : CURRENCY_MAP[currency].defaultRate,
       translateLang,
+      shiftDates: hasDatedItems && startDateDelta !== 0 ? shiftDates : false,
     });
     onClose();
   };
@@ -196,6 +215,20 @@ export function TripFormModal({
                   />
                 </div>
               </div>
+
+              {hasDatedItems && startDateDelta !== 0 && (
+                <label className="flex items-start gap-2 bg-amber-50 border border-orange-200 rounded-xl px-3 py-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={shiftDates}
+                    onChange={(e) => setShiftDates(e.target.checked)}
+                    className="mt-0.5 accent-orange-400"
+                  />
+                  <span className="font-bold leading-snug">
+                    同步平移行程、航班與記帳日期（{startDateDelta > 0 ? `+${startDateDelta}` : startDateDelta} 天）
+                  </span>
+                </label>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>

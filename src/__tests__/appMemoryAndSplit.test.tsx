@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from '../App';
+import { generateTripDates, getDefaultTripDateRange } from '../utils/date';
 
 describe('App active-trip memory and split-bill flow', () => {
   beforeEach(() => {
@@ -26,8 +27,11 @@ describe('App active-trip memory and split-bill flow', () => {
 
     expect(screen.getByRole('heading', { name: '北海道露營團' })).toBeInTheDocument();
 
-    // 3. 切到 Day 3（7/12）
-    await user.click(screen.getByRole('button', { name: /7\/12/ }));
+    // 3. 切到 Day 3（依今天動態計算的預設日期）
+    const defaults = getDefaultTripDateRange(5);
+    const day3 = generateTripDates(defaults.startDate, defaults.endDate)[2];
+    const escapedDay3 = day3.dayDisplay.replace('/', '\\/');
+    await user.click(screen.getByRole('button', { name: new RegExp(escapedDay3) }));
     expect(screen.getByText('Day 3')).toBeInTheDocument();
 
     // 4. 模擬重開網頁（卸載再重新掛載 App）

@@ -5,11 +5,14 @@ import {
   collection,
   deleteDoc,
   doc,
+  DocumentData,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   setDoc,
+  UpdateData,
   updateDoc,
   where,
   writeBatch,
@@ -17,20 +20,79 @@ import {
 } from 'firebase/firestore';
 import { db } from './firebase';
 import { FriendRequest, MEMBER_COLORS, Trip, TripMember, UserProfile } from '../types/trip';
+import { extractInviteCode } from '../utils/seedData';
 
-function makeFriendCodeFromUid(uid: string): string {
-  let hash = 0;
-  for (let i = 0; i < uid.length; i++) {
-    hash = (hash * 31 + uid.charCodeAt(i)) >>> 0;
+const syncedInviteCodesCache = new Set<string>();
+
+const FRIEND_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function fnv1a32(input: string, seed = 2166136261): number {
+  let h = seed >>> 0;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
   }
-  const suffix = hash.toString(36).toUpperCase().padStart(4, '0').slice(0, 4);
-  return `CAMP-${suffix}`;
+  return h >>> 0;
+}
+
+export function makeFriendCodeFromUid(uid: string, salt = 0): string {
+  const source = `${uid}:${salt}`;
+  const h1 = fnv1a32(source, 2166136261);
+  const h2 = fnv1a32(`yuru:${source}`, 374761393);
+  let code = '';
+  let state = h1;
+  for (let i = 0; i < 6; i++) {
+    if (i === 3) state = h2;
+    const idx = state % FRIEND_CODE_CHARS.length;
+    code += FRIEND_CODE_CHARS[idx];
+    state = Math.floor(state / FRIEND_CODE_CHARS.length) ^ ((h1 >>> (i * 3)) & 0xff);
+    state = Math.abs(state) >>> 0;
+  }
+  return `CAMP-${code}`;
+}
+
+async function generateUniqueFriendCode(uid: string): Promise<string> {
+  if (!db) return makeFriendCodeFromUid(uid, 0);
+  const usersRef = collection(db, 'users');
+  for (let salt = 0; salt < 3; salt++) {
+    const candidate = makeFriendCodeFromUid(uid, salt);
+    try {
+      const snap = await getDocs(query(usersRef, where('friendCode', '==', candidate), limit(1)));
+      if (snap.empty) return candidate;
+    } catch {
+      return candidate;
+    }
+  }
+  return makeFriendCodeFromUid(`${uid}_${Date.now()}`, 0);
 }
 
 export async function ensureUserProfile(user: User): Promise<UserProfile> {
   if (!db) throw new Error('尚未連線雲端同步服務');
   const userRef = doc(db, 'users', user.uid);
-  const snap = await getDoc(userRef);
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+
+  const buildFallbackProfile = (): UserProfile => ({
+    uid: user.uid,
+    email: (user.email || '').toLowerCase(),
+    displayName: user.displayName || '露營旅人',
+    photoURL: user.photoURL || '',
+    friendCode: makeFriendCodeFromUid(user.uid),
+    friends: [],
+    lastActiveTripId: null,
+    updatedAt: Date.now(),
+  });
+
+  let snap;
+  try {
+    snap = await getDoc(userRef);
+  } catch (err) {
+    if (isOffline) {
+      const fallback = buildFallbackProfile();
+      void setDoc(userRef, fallback, { merge: true }).catch(() => {});
+      return fallback;
+    }
+    throw err;
+  }
 
   if (snap.exists()) {
     const existing = snap.data() as UserProfile;
@@ -41,7 +103,11 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
       friendCode: existing.friendCode || makeFriendCodeFromUid(user.uid),
       updatedAt: Date.now(),
     };
-    await setDoc(userRef, updated, { merge: true });
+    if (isOffline) {
+      void setDoc(userRef, updated, { merge: true }).catch(() => {});
+    } else {
+      await setDoc(userRef, updated, { merge: true });
+    }
     return {
       ...existing,
       ...updated,
@@ -50,17 +116,24 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
     };
   }
 
+  const friendCode = isOffline
+    ? makeFriendCodeFromUid(user.uid)
+    : await generateUniqueFriendCode(user.uid);
   const profile: UserProfile = {
     uid: user.uid,
     email: (user.email || '').toLowerCase(),
     displayName: user.displayName || '露營旅人',
     photoURL: user.photoURL || '',
-    friendCode: makeFriendCodeFromUid(user.uid),
+    friendCode,
     friends: [],
     lastActiveTripId: null,
     updatedAt: Date.now(),
   };
-  await setDoc(userRef, profile);
+  if (isOffline) {
+    void setDoc(userRef, profile).catch(() => {});
+  } else {
+    await setDoc(userRef, profile);
+  }
   return profile;
 }
 
@@ -84,8 +157,8 @@ export async function findUserByCodeOrEmail(queryText: string): Promise<UserProf
   const usersRef = collection(db, 'users');
   const isEmail = trimmed.includes('@');
   const q = isEmail
-    ? query(usersRef, where('email', '==', trimmed.toLowerCase()))
-    : query(usersRef, where('friendCode', '==', trimmed.toUpperCase()));
+    ? query(usersRef, where('email', '==', trimmed.toLowerCase()), limit(1))
+    : query(usersRef, where('friendCode', '==', trimmed.toUpperCase()), limit(1));
 
   const snap = await getDocs(q);
   if (snap.empty) return null;
@@ -211,6 +284,21 @@ export async function fetchFriendsProfiles(friendUids: string[]): Promise<UserPr
   return results;
 }
 
+async function syncTripInviteIndex(trip: Trip): Promise<void> {
+  if (!db || !trip.inviteCode || !trip.id) return;
+  try {
+    await setDoc(doc(db, 'tripInvites', trip.inviteCode.toUpperCase()), {
+      tripId: trip.id,
+      inviteCode: trip.inviteCode.toUpperCase(),
+      ownerUid: trip.ownerUid ?? null,
+      updatedAt: Date.now(),
+    });
+    syncedInviteCodesCache.add(`${trip.inviteCode.toUpperCase()}:${trip.id}`);
+  } catch (err) {
+    console.warn('[Firestore] syncTripInviteIndex error:', err);
+  }
+}
+
 export function subscribeUserTrips(
   uid: string,
   callback: (trips: Trip[]) => void,
@@ -221,8 +309,17 @@ export function subscribeUserTrips(
   return onSnapshot(
     q,
     (snap) => {
-      const list = snap.docs.map((d) => d.data() as Trip);
+      const list = snap.docs.map((d) => ({ ...(d.data() as Trip), id: d.id }));
       list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      for (const t of list) {
+        if (t.ownerUid === uid && t.inviteCode) {
+          const cacheKey = `${t.inviteCode.toUpperCase()}:${t.id}`;
+          if (!syncedInviteCodesCache.has(cacheKey)) {
+            syncedInviteCodesCache.add(cacheKey);
+            void syncTripInviteIndex(t);
+          }
+        }
+      }
       callback(list);
     },
     (err) => {
@@ -231,10 +328,27 @@ export function subscribeUserTrips(
   );
 }
 
-export async function saveCloudTrip(trip: Trip): Promise<void> {
+export async function saveCloudTrip(
+  trip: Trip,
+  patch?: Record<string, unknown>
+): Promise<void> {
   if (!db) return;
+  const tripRef = doc(db, 'trips', trip.id);
+  if (patch && Object.keys(patch).length > 0) {
+    const cleanPatch = JSON.parse(JSON.stringify(patch)) as UpdateData<DocumentData>;
+    try {
+      await updateDoc(tripRef, cleanPatch);
+      return;
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code !== 'not-found') {
+        throw err;
+      }
+    }
+  }
   const cleanTrip = JSON.parse(JSON.stringify(trip)) as Trip;
-  await setDoc(doc(db, 'trips', cleanTrip.id), cleanTrip);
+  await setDoc(tripRef, cleanTrip);
+  await syncTripInviteIndex(cleanTrip);
 }
 
 export async function deleteOrLeaveCloudTrip(trip: Trip, uid: string): Promise<void> {
@@ -242,6 +356,14 @@ export async function deleteOrLeaveCloudTrip(trip: Trip, uid: string): Promise<v
   const tripRef = doc(db, 'trips', trip.id);
   if (trip.ownerUid === uid) {
     await deleteDoc(tripRef);
+    if (trip.inviteCode) {
+      try {
+        await deleteDoc(doc(db, 'tripInvites', trip.inviteCode.toUpperCase()));
+        syncedInviteCodesCache.delete(`${trip.inviteCode.toUpperCase()}:${trip.id}`);
+      } catch {
+        // 清理邀請碼索引失敗不影響已完成的行程刪除
+      }
+    }
     return;
   }
 
@@ -317,38 +439,102 @@ export async function joinTripByInviteCode(
   userProfile: UserProfile
 ): Promise<Trip> {
   if (!db) throw new Error('請先登入 Google 帳號後再加入行程');
-  const normalized = code.trim().toUpperCase();
+  const normalized = extractInviteCode(code);
   if (!normalized) throw new Error('請輸入邀請碼');
 
-  const q = query(collection(db, 'trips'), where('inviteCode', '==', normalized));
-  const snap = await getDocs(q);
-  if (snap.empty) {
+  // 優先透過 tripInvites 索引單筆查詢（配合收緊後的 Firestore 安全性規則）
+  try {
+    const inviteSnap = await getDoc(doc(db, 'tripInvites', normalized));
+    if (inviteSnap.exists()) {
+      const tripId = (inviteSnap.data() as { tripId?: string }).tripId;
+      if (tripId) {
+        const tripRef = doc(db, 'trips', tripId);
+        const now = Date.now();
+        // 第一步：原子追加自己的 UID 至 memberUids 以取得讀取權限
+        try {
+          await updateDoc(tripRef, {
+            memberUids: arrayUnion(userProfile.uid),
+            updatedAt: now,
+          });
+        } catch (joinErr) {
+          // 若已在 memberUids 中，size == size + 1 規則可能拒絕無變化更新，繼續嘗試讀取
+          const codeStr = (joinErr as { code?: string })?.code;
+          if (codeStr !== 'permission-denied') {
+            throw joinErr;
+          }
+        }
+
+        // 第二步：以成員身分讀取行程資料
+        const tripSnap = await getDoc(tripRef);
+        if (!tripSnap.exists()) {
+          throw new Error('找不到此邀請碼對應的行程，請確認輸入是否正確');
+        }
+        const trip = tripSnap.data() as Trip;
+        const updatedMembers = upsertMemberInList(trip.members || [], userProfile, '新旅伴');
+        const updatedUids = Array.from(new Set([...(trip.memberUids || []), userProfile.uid]));
+        const updatedAt = Date.now();
+
+        // 第三步：更新成員清單中的個人顯示資料
+        await updateDoc(tripRef, {
+          members: updatedMembers,
+          updatedAt,
+        });
+
+        return {
+          ...trip,
+          members: updatedMembers,
+          memberUids: updatedUids,
+          updatedAt,
+        };
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('找不到此邀請碼')) {
+      throw err;
+    }
+    const errCode = (err as { code?: string })?.code;
+    if (errCode !== 'permission-denied' && errCode !== 'not-found') {
+      console.warn('[Firestore] joinTripByInviteCode index lookup fallback:', err);
+    }
+  }
+
+  // 相容舊版規則或尚未建立索引的行程
+  try {
+    const q = query(collection(db, 'trips'), where('inviteCode', '==', normalized), limit(1));
+    const snap = await getDocs(q);
+    if (snap.empty) {
+      throw new Error('找不到此邀請碼對應的行程，請確認輸入是否正確');
+    }
+
+    const tripDoc = snap.docs[0];
+    const trip = tripDoc.data() as Trip;
+
+    if (trip.memberUids.includes(userProfile.uid)) {
+      return trip;
+    }
+
+    const updatedMembers = upsertMemberInList(trip.members || [], userProfile, '新旅伴');
+    const updatedUids = Array.from(new Set([...(trip.memberUids || []), userProfile.uid]));
+    const updatedAt = Date.now();
+
+    await updateDoc(tripDoc.ref, {
+      members: updatedMembers,
+      memberUids: updatedUids,
+      updatedAt,
+    });
+
+    return {
+      ...trip,
+      members: updatedMembers,
+      memberUids: updatedUids,
+      updatedAt,
+    };
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('找不到此邀請碼')) {
+      throw err;
+    }
     throw new Error('找不到此邀請碼對應的行程，請確認輸入是否正確');
   }
-
-  const tripDoc = snap.docs[0];
-  const trip = tripDoc.data() as Trip;
-
-  if (trip.memberUids.includes(userProfile.uid)) {
-    return trip;
-  }
-
-  const updatedMembers = upsertMemberInList(trip.members || [], userProfile, '新旅伴');
-  const updatedUids = Array.from(new Set([...(trip.memberUids || []), userProfile.uid]));
-  const updatedAt = Date.now();
-
-  await updateDoc(tripDoc.ref, {
-    members: updatedMembers,
-    memberUids: updatedUids,
-    updatedAt,
-  });
-
-  return {
-    ...trip,
-    members: updatedMembers,
-    memberUids: updatedUids,
-    updatedAt,
-  };
 }
 
 export async function addFriendToTripCloud(trip: Trip, friend: UserProfile): Promise<Trip> {

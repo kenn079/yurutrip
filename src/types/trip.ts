@@ -93,6 +93,7 @@ export interface Trip {
   endDate: string;   // YYYY-MM-DD
   currency: CurrencyCode;
   exchangeRate: number; // 1 外幣 = ? TWD（TWD 時固定為 1）
+  customRates?: Partial<Record<CurrencyCode, number>>; // 非主幣別的自訂匯率
   translateLang: TranslateLang;
   flights: FlightInfo[];
   itinerary: Record<string, ItineraryItem[]>;

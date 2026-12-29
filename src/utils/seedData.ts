@@ -45,6 +45,8 @@ const VALID_CURRENCIES = new Set<CurrencyCode>([
 
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+export const LEGACY_DEMO_TRIP_ID = 'trip_demo_fuji_camp';
+
 export function generateId(prefix = 'id'): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -56,6 +58,29 @@ export function generateInviteCode(): string {
     code += chars[Math.floor(Math.random() * chars.length)];
   }
   return code;
+}
+
+/**
+ * 解析使用者輸入或貼上的邀請連結，擷取純邀請碼（大寫）
+ */
+export function extractInviteCode(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('join=')) {
+    try {
+      const url = new URL(trimmed);
+      const join = url.searchParams.get('join');
+      if (join && join.trim()) {
+        return join.trim().toUpperCase();
+      }
+    } catch {
+      const match = trimmed.match(/[?&]join=([^&#\s]+)/i);
+      if (match?.[1]) {
+        return decodeURIComponent(match[1]).trim().toUpperCase();
+      }
+    }
+  }
+  return trimmed.toUpperCase();
 }
 
 /**
@@ -287,7 +312,7 @@ export function createStarterDemoTrip(owner?: UserProfile | null): Trip {
   const allMembers = [meId, rinId, nadeshikoId];
 
   return {
-    id: 'trip_demo_fuji_camp',
+    id: generateId('trip_demo'),
     title: '富士山露營小旅行',
     startDate: '2026-08-14',
     endDate: '2026-08-16',
@@ -535,8 +560,14 @@ export function bindTripToOwner(trip: Trip, owner: UserProfile): Trip {
     ];
   }
 
+  const nextId =
+    trip.id === LEGACY_DEMO_TRIP_ID && !trip.ownerUid
+      ? generateId('trip_demo')
+      : trip.id;
+
   return {
     ...trip,
+    id: nextId,
     ownerUid: trip.ownerUid ?? owner.uid,
     memberUids: Array.from(new Set([...(trip.memberUids || []), owner.uid])),
     members: nextMembers,

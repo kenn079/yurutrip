@@ -34,7 +34,13 @@ import {
   TripMember,
   UserProfile,
 } from '../types/trip';
-import { generateTripDates } from '../utils/date';
+import { diffDays, formatShortDate, generateTripDates, shiftDateString } from '../utils/date';
+import {
+  insertItineraryItemByTime,
+  isItinerarySortedByTime,
+  sortItineraryItemsByTime,
+} from '../utils/itinerary';
+import { calculateSettlement } from '../utils/settlement';
 import { formatAuthError, isInAppBrowser } from '../utils/authHelper';
 import {
   bindTripToOwner,
@@ -52,6 +58,19 @@ import {
   saveLastDayByTrip,
   saveTripsToStorage,
 } from '../utils/storage';
+
+let lastMutationTs = 0;
+function nextMonotonicNow(): number {
+  const now = Date.now();
+  lastMutationTs = now > lastMutationTs ? now : lastMutationTs + 1;
+  return lastMutationTs;
+}
+
+function clampDateInRange(dateStr: string, start: string, end: string): string {
+  if (dateStr < start) return start;
+  if (dateStr > end) return end;
+  return dateStr;
+}
 
 function isPureLocalTrip(trip: Trip): boolean {
   return !trip.ownerUid && (!trip.memberUids || trip.memberUids.length === 0);
@@ -106,7 +125,13 @@ function clampDateToTrip(trip: Trip, candidateDate?: string): string {
   return dates[0].fullDate;
 }
 
-export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' | 'info') => void) {
+export function useTripStore(
+  onToast: (
+    msg: string,
+    tone?: 'success' | 'error' | 'info',
+    action?: { label: string; onClick: () => void }
+  ) => void
+) {
   const initialRef = useRef<InitialState | null>(null);
   if (!initialRef.current) {
     initialRef.current = getInitialState();
@@ -131,7 +156,21 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
   const [friends, setFriends] = useState<UserProfile[]>([]);
   const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([]);
   const [syncStatus, setSyncStatus] = useState<'local' | 'syncing' | 'synced' | 'error'>('local');
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
   const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(null);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
   const isInAppBrowserEnv = useMemo(() => isInAppBrowser(), []);
@@ -139,6 +178,50 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
   // 追蹤尚未被雲端快照確認的行程 ID 與本階段主動刪除的行程 ID，避免 onSnapshot 覆蓋尚未同步的行程
   const unsyncedCloudIdsRef = useRef<Set<string>>(new Set());
   const deletedTripIdsRef = useRef<Set<string>>(new Set());
+  const pendingOverlaysRef = useRef<
+    Map<string, Array<{ id: number; updatedAt: number; apply: (t: Trip) => Trip }>>
+  >(new Map());
+  const overlaySeqRef = useRef<number>(0);
+
+  const registerOverlay = useCallback(
+    (tripId: string, updatedAt: number, apply: (t: Trip) => Trip): number => {
+      const id = ++overlaySeqRef.current;
+      const list = pendingOverlaysRef.current.get(tripId) ?? [];
+      list.push({ id, updatedAt, apply });
+      pendingOverlaysRef.current.set(tripId, list);
+      return id;
+    },
+    []
+  );
+
+  const clearOverlay = useCallback((tripId: string, overlayId: number) => {
+    const list = pendingOverlaysRef.current.get(tripId);
+    if (!list) return;
+    const next = list.filter((entry) => entry.id !== overlayId);
+    if (next.length === 0) {
+      pendingOverlaysRef.current.delete(tripId);
+    } else {
+      pendingOverlaysRef.current.set(tripId, next);
+    }
+  }, []);
+
+  const purgeCloudTripsToLocal = useCallback(() => {
+    const current = tripsRef.current;
+    const hasCloudTrips = current.some((t) => !isPureLocalTrip(t));
+    if (!hasCloudTrips) return;
+    const localOnly = current.filter((t) => isPureLocalTrip(t));
+    const nextTrips = localOnly.length > 0 ? localOnly : [createStarterDemoTrip()];
+    tripsRef.current = nextTrips;
+    setTrips(nextTrips);
+    saveTripsToStorage(nextTrips);
+    const prevActive = activeTripIdRef.current;
+    const nextActiveId = nextTrips.some((t) => t.id === prevActive)
+      ? prevActive
+      : nextTrips[0].id;
+    activeTripIdRef.current = nextActiveId;
+    setActiveTripId(nextActiveId);
+    saveActiveTripId(nextActiveId);
+  }, []);
 
   const isCloudMode = Boolean(isFirebaseConfigured && userProfile);
 
@@ -222,6 +305,8 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
       if (!user) {
         unsyncedCloudIdsRef.current.clear();
         deletedTripIdsRef.current.clear();
+        pendingOverlaysRef.current.clear();
+        purgeCloudTripsToLocal();
         setUserProfile(null);
         setFriends([]);
         setFriendRequests([]);
@@ -265,7 +350,19 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
     const unsubTrips = subscribeUserTrips(
       uid,
       (cloudTrips) => {
-        const cloudIds = new Set(cloudTrips.map((t) => t.id));
+        const overlaidCloudTrips = cloudTrips.map((ct) => {
+          const overlays = pendingOverlaysRef.current.get(ct.id);
+          if (!overlays || overlays.length === 0) return ct;
+          let result = ct;
+          for (const entry of overlays) {
+            if ((result.updatedAt || 0) < entry.updatedAt) {
+              result = entry.apply(result);
+            }
+          }
+          return result;
+        });
+
+        const cloudIds = new Set(overlaidCloudTrips.map((t) => t.id));
         cloudIds.forEach((id) => unsyncedCloudIdsRef.current.delete(id));
 
         const prev = tripsRef.current;
@@ -277,7 +374,13 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
               (unsyncedCloudIdsRef.current.has(p.id) && p.memberUids.includes(uid)))
         );
 
-        let merged = [...cloudTrips, ...preservedLocal];
+        const dedupMap = new Map<string, Trip>();
+        for (const t of [...overlaidCloudTrips, ...preservedLocal]) {
+          if (!dedupMap.has(t.id)) {
+            dedupMap.set(t.id, t);
+          }
+        }
+        let merged = Array.from(dedupMap.values());
         if (merged.length === 0) {
           const ownOrLocalPrev = prev.filter(
             (p) =>
@@ -351,9 +454,13 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
     if (localOnly.length === 0) return;
 
     const boundMap = new Map<string, Trip>();
+    const renamedIds = new Map<string, string>();
     for (const t of localOnly) {
       const bound = bindTripToOwner(t, userProfile);
       boundMap.set(t.id, bound);
+      if (bound.id !== t.id) {
+        renamedIds.set(t.id, bound.id);
+      }
       unsyncedCloudIdsRef.current.add(bound.id);
     }
 
@@ -361,26 +468,67 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
     tripsRef.current = nextTrips;
     setTrips(nextTrips);
 
-    boundMap.forEach((bound) => {
-      void saveCloudTrip(bound).catch((err) => {
-        console.error(err);
+    if (renamedIds.size > 0) {
+      const currentActive = activeTripIdRef.current;
+      if (renamedIds.has(currentActive)) {
+        const nextActive = renamedIds.get(currentActive)!;
+        activeTripIdRef.current = nextActive;
+        setActiveTripId(nextActive);
+        saveActiveTripId(nextActive);
+      }
+      setLastDayByTrip((prev) => {
+        let changed = false;
+        const copy = { ...prev };
+        renamedIds.forEach((newId, oldId) => {
+          if (oldId in copy) {
+            copy[newId] = copy[oldId];
+            delete copy[oldId];
+            changed = true;
+          }
+        });
+        return changed ? copy : prev;
       });
+    }
+
+    inFlightSavesRef.current += boundMap.size;
+    setSyncStatus('syncing');
+    boundMap.forEach((bound) => {
+      let hadError = false;
+      void saveCloudTrip(bound)
+        .catch((err) => {
+          hadError = true;
+          console.error(err);
+          setSyncStatus('error');
+          onToast('本機行程自動同步上雲端失敗，請稍後重試', 'error');
+        })
+        .finally(() => {
+          inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+          if (!hadError && inFlightSavesRef.current === 0) {
+            setSyncStatus('synced');
+          }
+        });
     });
-  }, [trips, isCloudMode, userProfile]);
+  }, [trips, isCloudMode, userProfile, onToast]);
 
   const persistTrip = useCallback(
-    async (updatedTrip: Trip) => {
-      const finalTrip =
-        isCloudMode && userProfile && isPureLocalTrip(updatedTrip)
-          ? bindTripToOwner(updatedTrip, userProfile)
-          : updatedTrip;
+    async (
+      updatedTrip: Trip,
+      options?: {
+        oldTripId?: string;
+        patch?: Record<string, unknown>;
+        overlay?: (t: Trip) => Trip;
+      }
+    ) => {
+      const needsBinding = isCloudMode && userProfile && isPureLocalTrip(updatedTrip);
+      const finalTrip = needsBinding ? bindTripToOwner(updatedTrip, userProfile) : updatedTrip;
+      const matchId = options?.oldTripId ?? updatedTrip.id;
 
       if (isCloudMode && userProfile && finalTrip.memberUids.includes(userProfile.uid)) {
         unsyncedCloudIdsRef.current.add(finalTrip.id);
       }
 
       const prevList = tripsRef.current;
-      const idx = prevList.findIndex((t) => t.id === finalTrip.id);
+      const idx = prevList.findIndex((t) => t.id === matchId || t.id === finalTrip.id);
       const nextList =
         idx === -1
           ? [finalTrip, ...prevList]
@@ -388,18 +536,41 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
       tripsRef.current = nextList;
       setTrips(nextList);
 
+      if (matchId !== finalTrip.id) {
+        if (activeTripIdRef.current === matchId) {
+          activeTripIdRef.current = finalTrip.id;
+          setActiveTripId(finalTrip.id);
+          saveActiveTripId(finalTrip.id);
+        }
+        setLastDayByTrip((prev) => {
+          if (!(matchId in prev)) return prev;
+          const copy = { ...prev };
+          copy[finalTrip.id] = copy[matchId];
+          delete copy[matchId];
+          return copy;
+        });
+      }
+
       if (isCloudMode && finalTrip.memberUids.includes(userProfile!.uid)) {
+        const usePatch = !needsBinding && matchId === finalTrip.id ? options?.patch : undefined;
+        const overlayId =
+          usePatch && options?.overlay
+            ? registerOverlay(finalTrip.id, finalTrip.updatedAt || nextMonotonicNow(), options.overlay)
+            : null;
         inFlightSavesRef.current += 1;
         setSyncStatus('syncing');
         let hadError = false;
         try {
-          await saveCloudTrip(finalTrip);
+          await saveCloudTrip(finalTrip, usePatch);
         } catch (err) {
           hadError = true;
           console.error(err);
           setSyncStatus('error');
           onToast('雲端同步失敗，請檢查網路或權限設定', 'error');
         } finally {
+          if (overlayId !== null) {
+            clearOverlay(finalTrip.id, overlayId);
+          }
           inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
           if (!hadError && inFlightSavesRef.current === 0) {
             setSyncStatus('synced');
@@ -407,20 +578,31 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
         }
       }
     },
-    [isCloudMode, userProfile, onToast]
+    [isCloudMode, userProfile, onToast, registerOverlay, clearOverlay]
   );
 
   const mutateActiveTrip = useCallback(
-    (updater: (trip: Trip) => Trip) => {
+    (
+      updater: (trip: Trip) => Trip,
+      buildPatch?: (nextTrip: Trip, prevTrip: Trip) => Record<string, unknown>
+    ) => {
       const currentList = tripsRef.current;
       const currentActive =
         currentList.find((t) => t.id === activeTripIdRef.current) ?? currentList[0];
       if (!currentActive) return;
+      const updatedAt = nextMonotonicNow();
       const next: Trip = {
         ...updater(currentActive),
-        updatedAt: Date.now(),
+        updatedAt,
       };
-      void persistTrip(next);
+      const patch = buildPatch
+        ? { ...buildPatch(next, currentActive), updatedAt }
+        : undefined;
+      void persistTrip(next, {
+        oldTripId: currentActive.id,
+        patch,
+        overlay: patch ? (t) => ({ ...updater(t), updatedAt }) : undefined,
+      });
     },
     [persistTrip]
   );
@@ -466,7 +648,21 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
         [created.id]: created.startDate,
       }));
       if (isCloudMode && userProfile) {
-        void saveCloudTrip(created).catch(() => onToast('雲端建立行程失敗', 'error'));
+        inFlightSavesRef.current += 1;
+        setSyncStatus('syncing');
+        let hadError = false;
+        void saveCloudTrip(created)
+          .catch(() => {
+            hadError = true;
+            setSyncStatus('error');
+            onToast('雲端建立行程失敗，已暫存於本機', 'error');
+          })
+          .finally(() => {
+            inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+            if (!hadError && inFlightSavesRef.current === 0) {
+              setSyncStatus('synced');
+            }
+          });
         void updateUserLastActiveTrip(userProfile.uid, created.id);
       }
       onToast(`已建立「${created.title}」△`, 'success');
@@ -483,16 +679,90 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
       currency: CurrencyCode;
       exchangeRate: number;
       translateLang: TranslateLang;
+      shiftDates?: boolean;
     }) => {
-      mutateActiveTrip((t) => ({
-        ...t,
-        title: patch.title.trim() || t.title,
-        startDate: patch.startDate,
-        endDate: patch.endDate < patch.startDate ? patch.startDate : patch.endDate,
-        currency: patch.currency,
-        exchangeRate: patch.currency === 'TWD' ? 1 : patch.exchangeRate > 0 ? patch.exchangeRate : t.exchangeRate,
-        translateLang: patch.translateLang,
-      }));
+      const currentTrip =
+        tripsRef.current.find((t) => t.id === activeTripIdRef.current) ?? tripsRef.current[0];
+      const nextStart = patch.startDate;
+      const nextEnd = patch.endDate < patch.startDate ? patch.startDate : patch.endDate;
+      const delta = currentTrip && patch.shiftDates ? diffDays(currentTrip.startDate, nextStart) : 0;
+
+      mutateActiveTrip(
+        (t) => {
+          const targetStart = patch.startDate;
+          const targetEnd = patch.endDate < patch.startDate ? patch.startDate : patch.endDate;
+          const shiftDelta = patch.shiftDates ? diffDays(t.startDate, targetStart) : 0;
+
+          const remapDate = (d: string) =>
+            clampDateInRange(
+              shiftDelta !== 0 ? shiftDateString(d, shiftDelta) : d,
+              targetStart,
+              targetEnd
+            );
+
+          const nextFlights = (t.flights || []).map((f) => ({
+            ...f,
+            date: remapDate(f.date),
+          }));
+
+          const nextItinerary: Record<string, ItineraryItem[]> = {};
+          const sortedItKeys = Object.keys(t.itinerary || {}).sort();
+          for (const key of sortedItKeys) {
+            const list = t.itinerary[key] || [];
+            if (list.length === 0) continue;
+            const mappedKey = remapDate(key);
+            nextItinerary[mappedKey] = [...(nextItinerary[mappedKey] || []), ...list];
+          }
+
+          const nextExpenses = (t.expenses || []).map((e) => ({
+            ...e,
+            date: remapDate(e.date),
+          }));
+
+          return {
+            ...t,
+            title: patch.title.trim() || t.title,
+            startDate: targetStart,
+            endDate: targetEnd,
+            currency: patch.currency,
+            exchangeRate:
+              patch.currency === 'TWD'
+                ? 1
+                : patch.exchangeRate > 0
+                  ? patch.exchangeRate
+                  : t.exchangeRate,
+            translateLang: patch.translateLang,
+            flights: nextFlights,
+            itinerary: nextItinerary,
+            expenses: nextExpenses,
+          };
+        },
+        (next) => ({
+          title: next.title,
+          startDate: next.startDate,
+          endDate: next.endDate,
+          currency: next.currency,
+          exchangeRate: next.exchangeRate,
+          translateLang: next.translateLang,
+          flights: next.flights,
+          itinerary: next.itinerary,
+          expenses: next.expenses,
+        })
+      );
+
+      if (currentTrip) {
+        setLastDayByTrip((prev) => {
+          const prevSelected = prev[currentTrip.id] ?? currentTrip.startDate;
+          const mapped = clampDateInRange(
+            delta !== 0 ? shiftDateString(prevSelected, delta) : prevSelected,
+            nextStart,
+            nextEnd
+          );
+          if (prev[currentTrip.id] === mapped) return prev;
+          return { ...prev, [currentTrip.id]: mapped };
+        });
+      }
+
       onToast('行程設定已更新', 'success');
     },
     [mutateActiveTrip, onToast]
@@ -501,7 +771,27 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
   const updateExchangeRate = useCallback(
     (rate: number) => {
       if (!Number.isFinite(rate) || rate <= 0) return;
-      mutateActiveTrip((t) => ({ ...t, exchangeRate: rate }));
+      mutateActiveTrip(
+        (t) => ({ ...t, exchangeRate: rate }),
+        (next) => ({ exchangeRate: next.exchangeRate })
+      );
+    },
+    [mutateActiveTrip]
+  );
+
+  const updateCustomCurrencyRate = useCallback(
+    (code: CurrencyCode, rate: number) => {
+      if (code === 'TWD' || !Number.isFinite(rate) || rate <= 0) return;
+      mutateActiveTrip(
+        (t) => ({
+          ...t,
+          customRates: {
+            ...(t.customRates || {}),
+            [code]: rate,
+          },
+        }),
+        (next) => ({ customRates: next.customRates ?? {} })
+      );
     },
     [mutateActiveTrip]
   );
@@ -569,7 +859,13 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
           return;
         }
       }
-      onToast(`已移除「${target.title}」`, 'info');
+      const isLeavingGuest =
+        isCloudMode &&
+        Boolean(userProfile) &&
+        target.memberUids.includes(userProfile!.uid) &&
+        Boolean(target.ownerUid) &&
+        target.ownerUid !== userProfile!.uid;
+      onToast(isLeavingGuest ? `已退出「${target.title}」` : `已移除「${target.title}」`, 'info');
     },
     [selectTrip, isCloudMode, userProfile, onToast]
   );
@@ -597,8 +893,23 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
       setTrips(nextTrips);
       selectTrip(normalized[0].id);
       if (isCloudMode) {
+        inFlightSavesRef.current += normalized.length;
+        setSyncStatus('syncing');
         normalized.forEach((t) => {
-          void saveCloudTrip(t).catch(() => {});
+          let hadError = false;
+          void saveCloudTrip(t)
+            .catch((err) => {
+              hadError = true;
+              console.error(err);
+              setSyncStatus('error');
+              onToast(`匯入行程「${t.title}」雲端同步失敗`, 'error');
+            })
+            .finally(() => {
+              inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+              if (!hadError && inFlightSavesRef.current === 0) {
+                setSyncStatus('synced');
+              }
+            });
         });
       }
       onToast(`已匯入 ${normalized.length} 趟行程`, 'success');
@@ -610,20 +921,21 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
 
   const saveFlight = useCallback(
     (flight: Omit<FlightInfo, 'id'> & { id?: string }) => {
-      mutateActiveTrip((t) => {
-        const list = [...(t.flights || [])];
-        if (flight.id) {
-          const idx = list.findIndex((f) => f.id === flight.id);
+      const resolvedId = flight.id || generateId('fl');
+      const nextFlight: FlightInfo = { ...flight, id: resolvedId };
+      mutateActiveTrip(
+        (t) => {
+          const list = [...(t.flights || [])];
+          const idx = list.findIndex((f) => f.id === resolvedId);
           if (idx !== -1) {
-            list[idx] = { ...flight, id: flight.id };
+            list[idx] = nextFlight;
           } else {
-            list.push({ ...flight, id: flight.id });
+            list.push(nextFlight);
           }
-        } else {
-          list.push({ ...flight, id: generateId('fl') });
-        }
-        return { ...t, flights: list };
-      });
+          return { ...t, flights: list };
+        },
+        (next) => ({ flights: next.flights })
+      );
       onToast(flight.id ? '航班已更新' : '已新增航班卡', 'success');
     },
     [mutateActiveTrip, onToast]
@@ -631,64 +943,334 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
 
   const deleteFlight = useCallback(
     (flightId: string) => {
-      mutateActiveTrip((t) => ({
-        ...t,
-        flights: (t.flights || []).filter((f) => f.id !== flightId),
-      }));
-      onToast('已刪除航班', 'info');
+      const currentTrip =
+        tripsRef.current.find((t) => t.id === activeTripIdRef.current) ?? tripsRef.current[0];
+      if (!currentTrip) return;
+      const targetTripId = currentTrip.id;
+      const flights = currentTrip.flights || [];
+      const idx = flights.findIndex((f) => f.id === flightId);
+      const removed = idx >= 0 ? flights[idx] : null;
+      mutateActiveTrip(
+        (t) => ({
+          ...t,
+          flights: (t.flights || []).filter((f) => f.id !== flightId),
+        }),
+        (next) => ({ flights: next.flights })
+      );
+      if (removed) {
+        onToast('已刪除航班', 'info', {
+          label: '復原',
+          onClick: () => {
+            const target = tripsRef.current.find((t) => t.id === targetTripId);
+            if (!target) return;
+            const list = [...(target.flights || [])];
+            if (list.some((f) => f.id === removed.id)) return;
+            list.splice(Math.min(idx, list.length), 0, removed);
+            const updatedAt = Date.now();
+            void persistTrip(
+              { ...target, flights: list, updatedAt },
+              {
+                oldTripId: targetTripId,
+                patch: { flights: list, updatedAt },
+                overlay: (t) => {
+                  const nextList = [...(t.flights || [])];
+                  if (nextList.some((f) => f.id === removed.id)) return t;
+                  nextList.splice(Math.min(idx, nextList.length), 0, removed);
+                  return { ...t, flights: nextList, updatedAt };
+                },
+              }
+            );
+          },
+        });
+      } else {
+        onToast('已刪除航班', 'info');
+      }
     },
-    [mutateActiveTrip, onToast]
+    [mutateActiveTrip, persistTrip, onToast]
   );
 
   // ---------- 行程節點 ----------
 
   const saveItineraryItem = useCallback(
-    (item: Omit<ItineraryItem, 'id'> & { id?: string }) => {
-      mutateActiveTrip((t) => {
-        const dayList = [...(t.itinerary[selectedDate] || [])];
-        if (item.id) {
-          const idx = dayList.findIndex((i) => i.id === item.id);
-          if (idx !== -1) dayList[idx] = { ...item, id: item.id };
-          else dayList.push({ ...item, id: item.id });
-        } else {
-          dayList.push({ ...item, id: generateId('it') });
-        }
-        return {
+    (item: Omit<ItineraryItem, 'id'> & { id?: string; targetDate?: string }) => {
+      const sourceDate = selectedDate;
+      const destDate = item.targetDate || sourceDate;
+      const isMovingDate = Boolean(item.id && destDate !== sourceDate);
+      const resolvedId = item.id || generateId('it');
+      const resolvedItem: ItineraryItem = {
+        id: resolvedId,
+        time: item.time,
+        category: item.category,
+        location: item.location,
+        note: item.note,
+      };
+
+      mutateActiveTrip(
+        (t) => {
+          if (!item.id) {
+            const destWithoutDup = (t.itinerary[destDate] || []).filter(
+              (i) => i.id !== resolvedId
+            );
+            const destList = insertItineraryItemByTime(destWithoutDup, resolvedItem);
+            return {
+              ...t,
+              itinerary: {
+                ...t.itinerary,
+                [destDate]: destList,
+              },
+            };
+          }
+
+          if (destDate !== sourceDate) {
+            const nextSource = (t.itinerary[sourceDate] || []).filter(
+              (i) => i.id !== resolvedItem.id
+            );
+            const destWithoutDup = (t.itinerary[destDate] || []).filter(
+              (i) => i.id !== resolvedItem.id
+            );
+            const nextDest = insertItineraryItemByTime(destWithoutDup, resolvedItem);
+            return {
+              ...t,
+              itinerary: {
+                ...t.itinerary,
+                [sourceDate]: nextSource,
+                [destDate]: nextDest,
+              },
+            };
+          }
+
+          const dayList = [...(t.itinerary[sourceDate] || [])];
+          const idx = dayList.findIndex((i) => i.id === resolvedItem.id);
+          if (idx === -1) {
+            return {
+              ...t,
+              itinerary: {
+                ...t.itinerary,
+                [sourceDate]: insertItineraryItemByTime(dayList, resolvedItem),
+              },
+            };
+          }
+          const oldItem = dayList[idx];
+          if (oldItem.time !== resolvedItem.time) {
+            const withoutOld = dayList.filter((i) => i.id !== resolvedItem.id);
+            return {
+              ...t,
+              itinerary: {
+                ...t.itinerary,
+                [sourceDate]: insertItineraryItemByTime(withoutOld, resolvedItem),
+              },
+            };
+          }
+          dayList[idx] = resolvedItem;
+          return {
+            ...t,
+            itinerary: {
+              ...t.itinerary,
+              [sourceDate]: dayList,
+            },
+          };
+        },
+        (next) =>
+          isMovingDate
+            ? {
+                [`itinerary.${sourceDate}`]: next.itinerary[sourceDate] || [],
+                [`itinerary.${destDate}`]: next.itinerary[destDate] || [],
+              }
+            : { [`itinerary.${destDate}`]: next.itinerary[destDate] || [] }
+      );
+      if (isMovingDate) {
+        onToast(`已將「${item.location}」移至 ${formatShortDate(destDate)} △`, 'success');
+      } else {
+        onToast(item.id ? '行程已儲存' : '已新增行程 △', 'success');
+      }
+    },
+    [mutateActiveTrip, selectedDate, onToast]
+  );
+
+  const sortDayItineraryByTime = useCallback(
+    (dateStr?: string) => {
+      const targetDate = dateStr ?? selectedDate;
+      const currentTrip =
+        tripsRef.current.find((t) => t.id === activeTripIdRef.current) ?? tripsRef.current[0];
+      if (!currentTrip) return;
+      const dayList = currentTrip.itinerary[targetDate] || [];
+      if (dayList.length < 2 || isItinerarySortedByTime(dayList)) {
+        onToast('目前行程已依時間排序囉', 'info');
+        return;
+      }
+      const sorted = sortItineraryItemsByTime(dayList);
+      mutateActiveTrip(
+        (t) => ({
           ...t,
           itinerary: {
             ...t.itinerary,
-            [selectedDate]: dayList,
+            [targetDate]: sortItineraryItemsByTime(t.itinerary[targetDate] || sorted),
           },
-        };
-      });
-      onToast(item.id ? '行程已儲存' : '已新增行程 △', 'success');
+        }),
+        (next) => ({ [`itinerary.${targetDate}`]: next.itinerary[targetDate] || [] })
+      );
+      onToast('已依時間排序行程 △', 'success');
     },
     [mutateActiveTrip, selectedDate, onToast]
+  );
+
+  const moveItineraryItemToDate = useCallback(
+    (itemId: string, toDate: string, fromDate?: string) => {
+      const sourceDate = fromDate ?? selectedDate;
+      if (sourceDate === toDate) return;
+      const currentTrip =
+        tripsRef.current.find((t) => t.id === activeTripIdRef.current) ?? tripsRef.current[0];
+      if (!currentTrip) return;
+      const targetTripId = currentTrip.id;
+      const sourceList = currentTrip.itinerary[sourceDate] || [];
+      const idx = sourceList.findIndex((i) => i.id === itemId);
+      if (idx === -1) return;
+      const movingItem = sourceList[idx];
+
+      mutateActiveTrip(
+        (t) => {
+          const nextSource = (t.itinerary[sourceDate] || []).filter((i) => i.id !== itemId);
+          const destWithoutDup = (t.itinerary[toDate] || []).filter((i) => i.id !== itemId);
+          const nextDest = insertItineraryItemByTime(destWithoutDup, movingItem);
+          return {
+            ...t,
+            itinerary: {
+              ...t.itinerary,
+              [sourceDate]: nextSource,
+              [toDate]: nextDest,
+            },
+          };
+        },
+        (next) => ({
+          [`itinerary.${sourceDate}`]: next.itinerary[sourceDate] || [],
+          [`itinerary.${toDate}`]: next.itinerary[toDate] || [],
+        })
+      );
+
+      onToast(`已移至 ${formatShortDate(toDate)}`, 'info', {
+        label: '復原',
+        onClick: () => {
+          const target = tripsRef.current.find((t) => t.id === targetTripId);
+          if (!target) return;
+          const nextSource = [...(target.itinerary[sourceDate] || [])];
+          if (!nextSource.some((i) => i.id === movingItem.id)) {
+            nextSource.splice(Math.min(idx, nextSource.length), 0, movingItem);
+          }
+          const nextDest = (target.itinerary[toDate] || []).filter((i) => i.id !== movingItem.id);
+          const updatedAt = Date.now();
+          void persistTrip(
+            {
+              ...target,
+              itinerary: {
+                ...target.itinerary,
+                [sourceDate]: nextSource,
+                [toDate]: nextDest,
+              },
+              updatedAt,
+            },
+            {
+              oldTripId: targetTripId,
+              patch: {
+                [`itinerary.${sourceDate}`]: nextSource,
+                [`itinerary.${toDate}`]: nextDest,
+                updatedAt,
+              },
+              overlay: (t) => {
+                const oSource = [...(t.itinerary[sourceDate] || [])];
+                if (!oSource.some((i) => i.id === movingItem.id)) {
+                  oSource.splice(Math.min(idx, oSource.length), 0, movingItem);
+                }
+                const oDest = (t.itinerary[toDate] || []).filter((i) => i.id !== movingItem.id);
+                return {
+                  ...t,
+                  itinerary: {
+                    ...t.itinerary,
+                    [sourceDate]: oSource,
+                    [toDate]: oDest,
+                  },
+                  updatedAt,
+                };
+              },
+            }
+          );
+        },
+      });
+    },
+    [mutateActiveTrip, persistTrip, selectedDate, onToast]
   );
 
   const deleteItineraryItem = useCallback(
     (itemId: string) => {
-      mutateActiveTrip((t) => ({
-        ...t,
-        itinerary: {
-          ...t.itinerary,
-          [selectedDate]: (t.itinerary[selectedDate] || []).filter((i) => i.id !== itemId),
-        },
-      }));
-      onToast('已刪除行程', 'info');
+      const targetDate = selectedDate;
+      const currentTrip =
+        tripsRef.current.find((t) => t.id === activeTripIdRef.current) ?? tripsRef.current[0];
+      if (!currentTrip) return;
+      const targetTripId = currentTrip.id;
+      const dayList = currentTrip.itinerary[targetDate] || [];
+      const idx = dayList.findIndex((i) => i.id === itemId);
+      const removed = idx >= 0 ? dayList[idx] : null;
+      mutateActiveTrip(
+        (t) => ({
+          ...t,
+          itinerary: {
+            ...t.itinerary,
+            [targetDate]: (t.itinerary[targetDate] || []).filter((i) => i.id !== itemId),
+          },
+        }),
+        (next) => ({ [`itinerary.${targetDate}`]: next.itinerary[targetDate] || [] })
+      );
+      if (removed) {
+        onToast('已刪除行程', 'info', {
+          label: '復原',
+          onClick: () => {
+            const target = tripsRef.current.find((t) => t.id === targetTripId);
+            if (!target) return;
+            const list = [...(target.itinerary[targetDate] || [])];
+            if (list.some((i) => i.id === removed.id)) return;
+            list.splice(Math.min(idx, list.length), 0, removed);
+            const updatedAt = Date.now();
+            void persistTrip(
+              {
+                ...target,
+                itinerary: { ...target.itinerary, [targetDate]: list },
+                updatedAt,
+              },
+              {
+                oldTripId: targetTripId,
+                patch: { [`itinerary.${targetDate}`]: list, updatedAt },
+                overlay: (t) => {
+                  const nextList = [...(t.itinerary[targetDate] || [])];
+                  if (nextList.some((i) => i.id === removed.id)) return t;
+                  nextList.splice(Math.min(idx, nextList.length), 0, removed);
+                  return {
+                    ...t,
+                    itinerary: { ...t.itinerary, [targetDate]: nextList },
+                    updatedAt,
+                  };
+                },
+              }
+            );
+          },
+        });
+      } else {
+        onToast('已刪除行程', 'info');
+      }
     },
-    [mutateActiveTrip, selectedDate, onToast]
+    [mutateActiveTrip, persistTrip, selectedDate, onToast]
   );
 
   const reorderItinerary = useCallback(
     (newList: ItineraryItem[]) => {
-      mutateActiveTrip((t) => ({
-        ...t,
-        itinerary: {
-          ...t.itinerary,
-          [selectedDate]: newList,
-        },
-      }));
+      mutateActiveTrip(
+        (t) => ({
+          ...t,
+          itinerary: {
+            ...t.itinerary,
+            [selectedDate]: newList,
+          },
+        }),
+        (next) => ({ [`itinerary.${selectedDate}`]: next.itinerary[selectedDate] || [] })
+      );
     },
     [mutateActiveTrip, selectedDate]
   );
@@ -697,32 +1279,29 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
 
   const saveExpense = useCallback(
     (expense: Omit<ExpenseRecord, 'id' | 'createdAt'> & { id?: string }) => {
-      mutateActiveTrip((t) => {
-        const list = [...(t.expenses || [])];
-        if (expense.id) {
-          const idx = list.findIndex((e) => e.id === expense.id);
+      const resolvedId = expense.id || generateId('exp');
+      const createdAt = Date.now();
+      mutateActiveTrip(
+        (t) => {
+          const list = [...(t.expenses || [])];
+          const idx = list.findIndex((e) => e.id === resolvedId);
           if (idx !== -1) {
             list[idx] = {
               ...list[idx],
               ...expense,
-              id: expense.id,
+              id: resolvedId,
             };
           } else {
             list.unshift({
               ...expense,
-              id: expense.id,
-              createdAt: Date.now(),
+              id: resolvedId,
+              createdAt,
             });
           }
-        } else {
-          list.unshift({
-            ...expense,
-            id: generateId('exp'),
-            createdAt: Date.now(),
-          });
-        }
-        return { ...t, expenses: list };
-      });
+          return { ...t, expenses: list };
+        },
+        (next) => ({ expenses: next.expenses })
+      );
       onToast(expense.id ? '支出已更新' : '已記帳一筆', 'success');
     },
     [mutateActiveTrip, onToast]
@@ -730,41 +1309,115 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
 
   const deleteExpense = useCallback(
     (expenseId: string) => {
-      mutateActiveTrip((t) => ({
-        ...t,
-        expenses: (t.expenses || []).filter((e) => e.id !== expenseId),
-      }));
-      onToast('已刪除紀錄', 'info');
+      const currentTrip =
+        tripsRef.current.find((t) => t.id === activeTripIdRef.current) ?? tripsRef.current[0];
+      if (!currentTrip) return;
+      const targetTripId = currentTrip.id;
+      const list = currentTrip.expenses || [];
+      const idx = list.findIndex((e) => e.id === expenseId);
+      const removed = idx >= 0 ? list[idx] : null;
+      mutateActiveTrip(
+        (t) => ({
+          ...t,
+          expenses: (t.expenses || []).filter((e) => e.id !== expenseId),
+        }),
+        (next) => ({ expenses: next.expenses })
+      );
+      if (removed) {
+        onToast('已刪除紀錄', 'info', {
+          label: '復原',
+          onClick: () => {
+            const target = tripsRef.current.find((t) => t.id === targetTripId);
+            if (!target) return;
+            const nextList = [...(target.expenses || [])];
+            if (nextList.some((e) => e.id === removed.id)) return;
+            nextList.splice(Math.min(idx, nextList.length), 0, removed);
+            const updatedAt = Date.now();
+            void persistTrip(
+              { ...target, expenses: nextList, updatedAt },
+              {
+                oldTripId: targetTripId,
+                patch: { expenses: nextList, updatedAt },
+                overlay: (t) => {
+                  const overlaid = [...(t.expenses || [])];
+                  if (overlaid.some((e) => e.id === removed.id)) return t;
+                  overlaid.splice(Math.min(idx, overlaid.length), 0, removed);
+                  return { ...t, expenses: overlaid, updatedAt };
+                },
+              }
+            );
+          },
+        });
+      } else {
+        onToast('已刪除紀錄', 'info');
+      }
     },
-    [mutateActiveTrip, onToast]
+    [mutateActiveTrip, persistTrip, onToast]
   );
 
   const markTransferSettled = useCallback(
     (fromId: string, toId: string, amountTWD: number) => {
       const fromName = activeTrip.members.find((m) => m.id === fromId)?.name ?? '旅伴';
       const toName = activeTrip.members.find((m) => m.id === toId)?.name ?? '旅伴';
-      mutateActiveTrip((t) => ({
-        ...t,
-        expenses: [
-          {
-            id: generateId('settle'),
-            date: selectedDate,
-            type: 'settlement',
-            category: '其他',
-            title: `${fromName} 結清給 ${toName}`,
-            amount: Math.round(amountTWD),
-            currency: 'TWD',
-            paidBy: fromId,
-            splitMode: 'equal',
-            participants: [toId],
-            createdAt: Date.now(),
-          },
-          ...(t.expenses || []),
-        ],
-      }));
+      const nonSettlementExpenses = (activeTrip.expenses || []).filter(
+        (e) => e.type !== 'settlement'
+      );
+      const isSingleForeignCurrency =
+        activeTrip.currency !== 'TWD' &&
+        nonSettlementExpenses.length > 0 &&
+        nonSettlementExpenses.every((e) => e.currency === activeTrip.currency);
+
+      let settlementCurrency: CurrencyCode = 'TWD';
+      let settlementAmount = Math.round(amountTWD);
+
+      if (isSingleForeignCurrency) {
+        const nativeSettlement = calculateSettlement(
+          activeTrip.expenses || [],
+          activeTrip.members,
+          1,
+          activeTrip.currency
+        );
+        const match = nativeSettlement.transfers.find(
+          (tr) => tr.fromId === fromId && tr.toId === toId
+        );
+        settlementCurrency = activeTrip.currency;
+        settlementAmount = match
+          ? match.amountTWD
+          : activeTrip.exchangeRate > 0
+            ? Math.round((amountTWD / activeTrip.exchangeRate) * 100) / 100
+            : Math.round(amountTWD);
+      }
+
+      const settleId = generateId('settle');
+      const createdAt = Date.now();
+      mutateActiveTrip(
+        (t) => {
+          if ((t.expenses || []).some((e) => e.id === settleId)) return t;
+          return {
+            ...t,
+            expenses: [
+              {
+                id: settleId,
+                date: selectedDate,
+                type: 'settlement',
+                category: '其他',
+                title: `${fromName} 結清給 ${toName}`,
+                amount: settlementAmount,
+                currency: settlementCurrency,
+                paidBy: fromId,
+                splitMode: 'equal',
+                participants: [toId],
+                createdAt,
+              },
+              ...(t.expenses || []),
+            ],
+          };
+        },
+        (next) => ({ expenses: next.expenses })
+      );
       onToast(`已標記 ${fromName} ➔ ${toName} 結清`, 'success');
     },
-    [activeTrip.members, mutateActiveTrip, selectedDate, onToast]
+    [activeTrip, mutateActiveTrip, selectedDate, onToast]
   );
 
   // ---------- 旅伴管理 ----------
@@ -773,19 +1426,24 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
     (name: string) => {
       const trimmed = name.trim();
       if (!trimmed) return;
-      mutateActiveTrip((t) => {
-        const nextColor = MEMBER_COLORS[t.members.length % MEMBER_COLORS.length];
-        const member: TripMember = {
-          id: generateId('mem'),
-          name: trimmed,
-          uid: null,
-          color: nextColor,
-        };
-        return {
-          ...t,
-          members: [...t.members, member],
-        };
-      });
+      const memberId = generateId('mem');
+      mutateActiveTrip(
+        (t) => {
+          if (t.members.some((m) => m.id === memberId)) return t;
+          const nextColor = MEMBER_COLORS[t.members.length % MEMBER_COLORS.length];
+          const member: TripMember = {
+            id: memberId,
+            name: trimmed,
+            uid: null,
+            color: nextColor,
+          };
+          return {
+            ...t,
+            members: [...t.members, member],
+          };
+        },
+        (next) => ({ members: next.members })
+      );
       onToast(`已新增旅伴「${trimmed}」`, 'success');
     },
     [mutateActiveTrip, onToast]
@@ -795,10 +1453,13 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
     (memberId: string, name: string) => {
       const trimmed = name.trim();
       if (!trimmed) return;
-      mutateActiveTrip((t) => ({
-        ...t,
-        members: t.members.map((m) => (m.id === memberId ? { ...m, name: trimmed } : m)),
-      }));
+      mutateActiveTrip(
+        (t) => ({
+          ...t,
+          members: t.members.map((m) => (m.id === memberId ? { ...m, name: trimmed } : m)),
+        }),
+        (next) => ({ members: next.members })
+      );
       onToast('已更新名稱', 'success');
     },
     [mutateActiveTrip, onToast]
@@ -818,6 +1479,10 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
         onToast('無法移除行程建立者或目前登入帳號', 'error');
         return;
       }
+      if (target?.uid && (!activeTrip.ownerUid || userProfile?.uid !== activeTrip.ownerUid)) {
+        onToast('僅行程建立者可移除已登入的共編旅伴', 'error');
+        return;
+      }
       const isReferenced = activeTrip.expenses.some(
         (e) =>
           e.paidBy === memberId ||
@@ -828,11 +1493,14 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
         onToast('此旅伴已有分帳紀錄，無法直接移除', 'error');
         return;
       }
-      mutateActiveTrip((t) => ({
-        ...t,
-        members: t.members.filter((m) => m.id !== memberId),
-        memberUids: target?.uid ? t.memberUids.filter((u) => u !== target.uid) : t.memberUids,
-      }));
+      mutateActiveTrip(
+        (t) => ({
+          ...t,
+          members: t.members.filter((m) => m.id !== memberId),
+          memberUids: target?.uid ? t.memberUids.filter((u) => u !== target.uid) : t.memberUids,
+        }),
+        (next) => ({ members: next.members, memberUids: next.memberUids })
+      );
       onToast('已移除旅伴', 'info');
     },
     [activeTrip, userProfile?.uid, mutateActiveTrip, onToast]
@@ -845,18 +1513,36 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
         return;
       }
       if (isCloudMode && userProfile) {
+        inFlightSavesRef.current += 1;
+        setSyncStatus('syncing');
+        let hadError = false;
         try {
+          const oldId = activeTrip.id;
           const preparedTrip = isPureLocalTrip(activeTrip)
             ? bindTripToOwner(activeTrip, userProfile)
             : activeTrip;
           unsyncedCloudIdsRef.current.add(preparedTrip.id);
           const updated = await addFriendToTripCloud(preparedTrip, friend);
-          const nextTrips = tripsRef.current.map((t) => (t.id === updated.id ? updated : t));
+          const nextTrips = tripsRef.current.map((t) =>
+            t.id === oldId || t.id === updated.id ? updated : t
+          );
           tripsRef.current = nextTrips;
           setTrips(nextTrips);
+          if (oldId !== updated.id && activeTripIdRef.current === oldId) {
+            activeTripIdRef.current = updated.id;
+            setActiveTripId(updated.id);
+            saveActiveTripId(updated.id);
+          }
           onToast(`已將「${friend.displayName}」加入本行程`, 'success');
         } catch {
+          hadError = true;
+          setSyncStatus('error');
           onToast('加入好友失敗，請稍後再試', 'error');
+        } finally {
+          inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+          if (!hadError && inFlightSavesRef.current === 0) {
+            setSyncStatus('synced');
+          }
         }
       } else {
         addVirtualMember(friend.displayName);
@@ -936,11 +1622,17 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
   const signOutGoogle = useCallback(async () => {
     if (!auth) return;
     await signOut(auth);
+    unsyncedCloudIdsRef.current.clear();
+    deletedTripIdsRef.current.clear();
+    pendingOverlaysRef.current.clear();
+    purgeCloudTripsToLocal();
     onToast('已登出帳號，切換回本機模式', 'info');
-  }, [onToast]);
+  }, [purgeCloudTripsToLocal, onToast]);
 
   const uploadLocalTripsToCloud = useCallback(async () => {
     if (!userProfile || !isCloudMode) return;
+    inFlightSavesRef.current += 1;
+    let hadError = false;
     try {
       setSyncStatus('syncing');
       const currentTrips = tripsRef.current;
@@ -952,19 +1644,29 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
               (t.ownerUid === userProfile.uid || t.memberUids.includes(userProfile.uid))))
       );
       if (targets.length === 0) {
-        setSyncStatus('synced');
         onToast('目前沒有需要上傳的本機行程', 'success');
         return;
       }
       const boundMap = new Map<string, Trip>();
+      const renamedIds = new Map<string, string>();
       for (const t of targets) {
         const synced = isPureLocalTrip(t) ? bindTripToOwner(t, userProfile) : t;
         boundMap.set(t.id, synced);
+        if (synced.id !== t.id) {
+          renamedIds.set(t.id, synced.id);
+        }
         unsyncedCloudIdsRef.current.add(synced.id);
       }
       const nextTrips = currentTrips.map((t) => boundMap.get(t.id) ?? t);
       tripsRef.current = nextTrips;
       setTrips(nextTrips);
+
+      if (renamedIds.size > 0 && renamedIds.has(activeTripIdRef.current)) {
+        const nextActive = renamedIds.get(activeTripIdRef.current)!;
+        activeTripIdRef.current = nextActive;
+        setActiveTripId(nextActive);
+        saveActiveTripId(nextActive);
+      }
 
       let count = 0;
       for (const synced of boundMap.values()) {
@@ -972,11 +1674,16 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
         unsyncedCloudIdsRef.current.delete(synced.id);
         count++;
       }
-      setSyncStatus('synced');
       onToast(`已將 ${count} 趟行程同步上雲端`, 'success');
     } catch {
+      hadError = true;
       setSyncStatus('error');
       onToast('同步失敗，請確認網路連線後重試', 'error');
+    } finally {
+      inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+      if (!hadError && inFlightSavesRef.current === 0) {
+        setSyncStatus('synced');
+      }
     }
   }, [userProfile, isCloudMode, onToast]);
 
@@ -1059,6 +1766,7 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
     friends,
     friendRequests,
     syncStatus,
+    isOnline,
     pendingJoinCode,
     clearPendingJoinCode: () => setPendingJoinCode(null),
     authError,
@@ -1071,6 +1779,7 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
     createTrip,
     updateTripSettings,
     updateExchangeRate,
+    updateCustomCurrencyRate,
     duplicateTrip,
     deleteOrLeaveTrip,
     importTrips,
@@ -1080,6 +1789,8 @@ export function useTripStore(onToast: (msg: string, tone?: 'success' | 'error' |
     saveItineraryItem,
     deleteItineraryItem,
     reorderItinerary,
+    sortDayItineraryByTime,
+    moveItineraryItemToDate,
     // 記帳與分帳
     saveExpense,
     deleteExpense,

@@ -63,6 +63,22 @@ export function normalizeTrip(raw: unknown, fallbackIndex = 0): Trip | null {
         ? item.exchangeRate
         : currencyMeta.defaultRate;
 
+  let customRates: Partial<Record<CurrencyCode, number>> | undefined;
+  if (item.customRates && typeof item.customRates === 'object' && !Array.isArray(item.customRates)) {
+    const cleanedRates: Partial<Record<CurrencyCode, number>> = {};
+    for (const [k, v] of Object.entries(item.customRates as Record<string, unknown>)) {
+      if (k in CURRENCY_MAP && k !== 'TWD') {
+        const num = Number(v);
+        if (Number.isFinite(num) && num > 0) {
+          cleanedRates[k as CurrencyCode] = num;
+        }
+      }
+    }
+    if (Object.keys(cleanedRates).length > 0) {
+      customRates = cleanedRates;
+    }
+  }
+
   const rawMembers = Array.isArray(item.members) ? item.members : [];
   const members: TripMember[] = [];
   const seenMemberIds = new Set<string>();
@@ -236,6 +252,7 @@ export function normalizeTrip(raw: unknown, fallbackIndex = 0): Trip | null {
     endDate,
     currency,
     exchangeRate,
+    ...(customRates ? { customRates } : {}),
     translateLang,
     flights,
     itinerary,

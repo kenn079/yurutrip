@@ -71,9 +71,26 @@ vi.mock('../services/cloudSync', () => ({
       fakeCloudState.listeners.delete(cb);
     };
   }),
-  saveCloudTrip: vi.fn(async (trip: Trip) => {
-    fakeCloudState.docs.set(trip.id, JSON.parse(JSON.stringify(trip)) as Trip);
+  saveCloudTrip: vi.fn(async (trip: Trip, patch?: Record<string, unknown>) => {
+    const existing = fakeCloudState.docs.get(trip.id);
+    if (patch && existing) {
+      const next = JSON.parse(JSON.stringify(existing)) as Trip;
+      for (const [k, v] of Object.entries(patch)) {
+        if (k.startsWith('itinerary.')) {
+          const dateKey = k.slice('itinerary.'.length);
+          next.itinerary[dateKey] = JSON.parse(JSON.stringify(v));
+        } else {
+          (next as unknown as Record<string, unknown>)[k] = JSON.parse(JSON.stringify(v));
+        }
+      }
+      fakeCloudState.docs.set(trip.id, next);
+    } else {
+      fakeCloudState.docs.set(trip.id, JSON.parse(JSON.stringify(trip)) as Trip);
+    }
+    // 模擬真實 Firestore persistentLocalCache 行為：
+    // 在網路寫入尚未 resolve 前，立刻先觸發一次本機樂觀 onSnapshot！
     fakeCloudState.emit();
+    await new Promise((resolve) => setTimeout(resolve, 25));
   }),
   deleteOrLeaveCloudTrip: vi.fn(async (trip: Trip) => {
     fakeCloudState.docs.delete(trip.id);
@@ -146,5 +163,49 @@ describe('Creating a new trip preserves all previous trips across local and clou
     const switcher = screen.getByRole('dialog', { name: '我的行程清單' });
     expect(within(switcher).getByText('1')).toBeInTheDocument();
     expect(within(switcher).queryByText('日本寒假之旅')).not.toBeInTheDocument();
+  });
+
+  it('never duplicates newly added itinerary, flight, expense, or companion on optimistic onSnapshot replay', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    // 等候範例行程自動同步上雲端
+    expect(await screen.findByRole('heading', { name: '富士山露營小旅行' })).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    // 1. 新增行程「晴空塔夜景」-> 即使 saveCloudTrip 途中觸發樂觀 onSnapshot，也只能出現 1 筆
+    await user.click(screen.getByRole('button', { name: '新增行程' }));
+    await user.type(screen.getByPlaceholderText('例如：本栖湖'), '晴空塔夜景');
+    await user.click(screen.getByRole('button', { name: '新增' }));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(screen.getAllByText('晴空塔夜景')).toHaveLength(1);
+
+    // 2. 新增航班「CI100」-> 只能出現 1 筆
+    await user.click(screen.getByRole('button', { name: /\+ 航班/ }));
+    await user.type(screen.getByPlaceholderText(/BR132/), 'CI100');
+    await user.click(screen.getByRole('button', { name: '儲存' }));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(screen.getAllByText('CI100')).toHaveLength(1);
+
+    // 3. 新增旅伴「千明」-> 只能出現 1 筆
+    await user.click(screen.getByRole('button', { name: '旅伴' }));
+    await user.type(
+      await screen.findByPlaceholderText('新增旅伴暱稱（免登入即可分帳）'),
+      '千明'
+    );
+    await user.click(screen.getByRole('button', { name: /加入$/ }));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(screen.getAllByText('千明')).toHaveLength(1);
+
+    // 4. 新增支出「露營木材」-> 只能出現 1 筆
+    await user.click(screen.getByRole('button', { name: /記帳/ }));
+    await user.type(
+      await screen.findByPlaceholderText('品項名稱（例如：章魚燒、車票）'),
+      '露營木材'
+    );
+    await user.type(screen.getByPlaceholderText(/金額/), '800');
+    await user.click(screen.getByRole('button', { name: '加入紀錄' }));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(screen.getAllByText('露營木材')).toHaveLength(1);
   });
 });

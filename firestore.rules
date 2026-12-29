@@ -5,15 +5,27 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    // 使用者資料：登入者可搜尋好友代碼/Email，但僅本人或同意好友邀請時更新
+    // 使用者資料：限制單筆查詢避免列舉全站使用者，僅本人或持有接受中好友邀請時更新 friends
     match /users/{uid} {
-      allow read: if isSignedIn();
+      allow get: if isSignedIn();
+      allow list: if isSignedIn() && request.query.limit <= 2;
       allow create: if isSignedIn() && request.auth.uid == uid;
       allow update: if isSignedIn() && (
         request.auth.uid == uid ||
         (
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['friends']) &&
-          request.auth.uid in request.resource.data.friends
+          request.resource.data.friends is list &&
+          (
+            !('friends' in resource.data) ||
+            (
+              request.resource.data.friends.hasAll(resource.data.friends) &&
+              request.resource.data.friends.size() <= resource.data.friends.size() + 1
+            )
+          ) &&
+          request.auth.uid in request.resource.data.friends &&
+          exists(/databases/$(database)/documents/friendRequests/$(uid + '_' + request.auth.uid)) &&
+          get(/databases/$(database)/documents/friendRequests/$(uid + '_' + request.auth.uid)).data.toUid == request.auth.uid &&
+          getAfter(/databases/$(database)/documents/friendRequests/$(uid + '_' + request.auth.uid)).data.status == 'accepted'
         )
       );
       allow delete: if false;
@@ -25,27 +37,65 @@ service cloud.firestore {
         resource.data.fromUid == request.auth.uid ||
         resource.data.toUid == request.auth.uid
       );
-      allow create: if isSignedIn() && request.resource.data.fromUid == request.auth.uid;
-      allow update: if isSignedIn() && (
-        resource.data.toUid == request.auth.uid ||
-        resource.data.fromUid == request.auth.uid
-      );
+      allow create: if isSignedIn() &&
+        request.resource.data.fromUid == request.auth.uid &&
+        request.resource.data.toUid is string &&
+        request.resource.data.fromUid != request.resource.data.toUid &&
+        requestId == request.resource.data.fromUid + '_' + request.resource.data.toUid &&
+        request.resource.data.status == 'pending';
+      allow update: if isSignedIn() &&
+        request.resource.data.fromUid == resource.data.fromUid &&
+        request.resource.data.toUid == resource.data.toUid &&
+        (
+          (
+            resource.data.toUid == request.auth.uid &&
+            request.resource.data.status in ['accepted', 'declined']
+          ) ||
+          (
+            resource.data.fromUid == request.auth.uid &&
+            request.resource.data.status == 'pending'
+          )
+        );
       allow delete: if isSignedIn() && (
         resource.data.toUid == request.auth.uid ||
         resource.data.fromUid == request.auth.uid
       );
     }
 
-    // 行程資料：成員可讀寫；透過邀請碼查詢後可將自己加入 memberUids
-    match /trips/{tripId} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn() && request.auth.uid in request.resource.data.memberUids;
-      allow update: if isSignedIn() && (
-        request.auth.uid in resource.data.memberUids ||
+    // 邀請碼對照表（僅支援單筆 get 查詢，禁止列表列舉，避免洩漏所有行程）
+    match /tripInvites/{inviteCode} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+        request.resource.data.tripId is string &&
+        request.resource.data.inviteCode == inviteCode &&
         (
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'members', 'updatedAt']) &&
-          request.auth.uid in request.resource.data.memberUids &&
-          request.resource.data.memberUids.hasAll(resource.data.memberUids)
+          request.resource.data.ownerUid == request.auth.uid ||
+          request.auth.uid in getAfter(/databases/$(database)/documents/trips/$(request.resource.data.tripId)).data.memberUids
+        );
+      allow delete: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        request.auth.uid == get(/databases/$(database)/documents/trips/$(resource.data.tripId)).data.ownerUid
+      );
+    }
+
+    // 行程資料：僅成員可讀取與編輯；透過邀請碼對照表後僅可原子追加自己至 memberUids
+    match /trips/{tripId} {
+      allow read: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isSignedIn() &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.auth.uid in request.resource.data.memberUids;
+      allow update: if isSignedIn() && (
+        (
+          request.auth.uid in resource.data.memberUids &&
+          request.resource.data.ownerUid == resource.data.ownerUid
+        ) ||
+        (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+          request.resource.data.memberUids is list &&
+          request.resource.data.memberUids.hasAll(resource.data.memberUids) &&
+          request.resource.data.memberUids.size() == resource.data.memberUids.size() + 1 &&
+          request.auth.uid in request.resource.data.memberUids
         )
       );
       allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;

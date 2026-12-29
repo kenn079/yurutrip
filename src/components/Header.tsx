@@ -7,6 +7,7 @@ interface HeaderProps {
   dates: TripDateInfo[];
   currentDayIndex: number;
   syncStatus: 'local' | 'syncing' | 'synced' | 'error';
+  isOnline?: boolean;
   onSelectDate: (fullDate: string) => void;
   onOpenTripSwitcher: () => void;
   onOpenTripSettings: () => void;
@@ -17,6 +18,7 @@ export function Header({
   dates,
   currentDayIndex,
   syncStatus,
+  isOnline = true,
   onSelectDate,
   onOpenTripSwitcher,
   onOpenTripSettings,
@@ -68,26 +70,48 @@ export function Header({
             >
               <i className="fa-solid fa-gear" />
             </button>
-            {syncStatus === 'synced' && (
+            {!isOnline ? (
               <span
-                className="text-[10px] text-emerald-500 bg-emerald-50 border border-emerald-100 px-1.5 py-0.5 rounded-md font-bold"
-                title="已連線即時同步"
+                role="status"
+                aria-label="離線模式"
+                title="目前離線，變更已儲存並將於連網後自動同步"
+                className="inline-flex items-center justify-center w-6 h-[22px] rounded-md bg-amber-50 border border-amber-200 text-amber-500"
               >
-                <i className="fa-solid fa-cloud mr-0.5" /> 同步中
+                <i className="fa-solid fa-cloud-arrow-up text-[11px]" aria-hidden="true" />
               </span>
-            )}
-            {syncStatus === 'syncing' && (
-              <span className="text-[10px] text-blue-400 bg-blue-50 px-1.5 py-0.5 rounded-md font-bold">
-                <i className="fa-solid fa-rotate fa-spin mr-0.5" /> 同步
-              </span>
-            )}
-            {syncStatus === 'error' && (
-              <span
-                className="text-[10px] text-red-500 bg-red-50 border border-red-100 px-1.5 py-0.5 rounded-md font-bold"
-                title="雲端同步發生異常，資料已暫存於本機"
-              >
-                <i className="fa-solid fa-triangle-exclamation mr-0.5" /> 同步異常
-              </span>
+            ) : (
+              <>
+                {syncStatus === 'synced' && (
+                  <span
+                    role="status"
+                    aria-label="雲端已同步"
+                    title="雲端已同步"
+                    className="inline-flex items-center justify-center w-6 h-[22px] rounded-md bg-emerald-50 border border-emerald-200 text-emerald-500"
+                  >
+                    <i className="fa-solid fa-cloud text-[11px]" aria-hidden="true" />
+                  </span>
+                )}
+                {syncStatus === 'syncing' && (
+                  <span
+                    role="status"
+                    aria-label="雲端同步中"
+                    title="雲端同步中"
+                    className="inline-flex items-center justify-center w-6 h-[22px] rounded-md bg-blue-50 border border-blue-200 text-blue-500"
+                  >
+                    <i className="fa-solid fa-rotate fa-spin text-[11px]" aria-hidden="true" />
+                  </span>
+                )}
+                {syncStatus === 'error' && (
+                  <span
+                    role="status"
+                    aria-label="雲端同步異常"
+                    title="雲端同步發生異常，資料已暫存於本機"
+                    className="inline-flex items-center justify-center w-6 h-[22px] rounded-md bg-red-50 border border-red-200 text-red-500"
+                  >
+                    <i className="fa-solid fa-triangle-exclamation text-[11px]" aria-hidden="true" />
+                  </span>
+                )}
+              </>
             )}
           </div>
         </div>

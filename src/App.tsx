@@ -2,30 +2,44 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { AppTab } from './types/trip';
 import { useTripStore } from './hooks/useTripStore';
+import { mapItineraryToExpenseCategory } from './utils/itinerary';
 import { Header } from './components/Header';
 import { BottomNav } from './components/BottomNav';
 import { ScheduleTab } from './components/ScheduleTab';
-import { MoneyTab } from './components/MoneyTab';
+import { ExpenseDraft, MoneyTab } from './components/MoneyTab';
 import { CompanionsTab } from './components/CompanionsTab';
 import { TripSwitcherSheet } from './components/TripSwitcherSheet';
 import { TripFormModal } from './components/TripFormModal';
 import { ConfirmModal } from './components/ConfirmModal';
-import { Toast, ToastMessage } from './components/Toast';
+import { Toast, ToastAction, ToastMessage } from './components/Toast';
 
 export default function App() {
   const [currentTab, setCurrentTab] = useState<AppTab>('schedule');
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [tripFormMode, setTripFormMode] = useState<'create' | 'edit' | null>(null);
   const [deletingTripId, setDeletingTripId] = useState<string | null>(null);
+  const [expenseDraft, setExpenseDraft] = useState<ExpenseDraft | null>(null);
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  const showToast = useCallback((text: string, tone: 'success' | 'error' | 'info' = 'success') => {
-    setToast({ id: Date.now(), text, tone });
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
   }, []);
+
+  const showToast = useCallback(
+    (text: string, tone: 'success' | 'error' | 'info' = 'success', action?: ToastAction) => {
+      setToast({ id: Date.now(), text, tone, action });
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      const duration = action ? 4500 : 2600;
+      toastTimerRef.current = window.setTimeout(() => setToast(null), duration);
+    },
+    []
+  );
 
   useEffect(() => {
     return () => {
@@ -44,16 +58,42 @@ export default function App() {
   }, [store.pendingJoinCode]);
 
   const deletingTrip = store.trips.find((t) => t.id === deletingTripId) ?? null;
+  const isDeletingSharedCloudTrip =
+    store.isCloudMode && Boolean(store.userProfile) && (deletingTrip?.memberUids.length ?? 0) > 0;
+  const isLeavingAsGuest =
+    isDeletingSharedCloudTrip &&
+    Boolean(deletingTrip?.ownerUid) &&
+    deletingTrip?.ownerUid !== store.userProfile?.uid;
+  const isOwnerDeletingShared =
+    isDeletingSharedCloudTrip &&
+    deletingTrip?.ownerUid === store.userProfile?.uid &&
+    (deletingTrip?.memberUids.length ?? 0) > 1;
+  const deleteModalTitle = isLeavingAsGuest
+    ? '退出共用行程'
+    : isOwnerDeletingShared
+      ? '永久刪除共用行程'
+      : '移除行程';
+  const deleteModalMessage = isLeavingAsGuest
+    ? `確定要退出「${deletingTrip?.title ?? ''}」嗎？退出後將不再同步此行程（已有分帳紀錄會保留為免登入旅伴）。`
+    : isOwnerDeletingShared
+      ? `確定要永久刪除「${deletingTrip?.title ?? ''}」嗎？你是此行程的建立者，刪除後所有共編旅伴（共 ${deletingTrip?.memberUids.length ?? 0} 人）的雲端資料都會一併移除，無法復原。`
+      : `確定要移除「${deletingTrip?.title ?? ''}」嗎？此操作無法復原。`;
+  const deleteModalConfirmText = isLeavingAsGuest
+    ? '確認退出'
+    : isOwnerDeletingShared
+      ? '永久刪除'
+      : '確認移除';
 
   return (
     <div className="h-full flex flex-col relative">
-      <Toast toast={toast} />
+      <Toast toast={toast} onDismiss={dismissToast} />
 
       <Header
         trip={store.activeTrip}
         dates={store.tripDates}
         currentDayIndex={store.currentDayIndex}
         syncStatus={store.syncStatus}
+        isOnline={store.isOnline}
         onSelectDate={store.selectDate}
         onOpenTripSwitcher={() => setSwitcherOpen(true)}
         onOpenTripSettings={() => setTripFormMode('edit')}
@@ -72,11 +112,22 @@ export default function App() {
               <ScheduleTab
                 trip={store.activeTrip}
                 selectedDate={store.selectedDate}
+                dates={store.tripDates}
                 onSaveFlight={store.saveFlight}
                 onDeleteFlight={store.deleteFlight}
                 onSaveItem={store.saveItineraryItem}
                 onDeleteItem={store.deleteItineraryItem}
                 onReorder={store.reorderItinerary}
+                onSortByTime={store.sortDayItineraryByTime}
+                onMoveItemToDate={store.moveItineraryItemToDate}
+                onQuickAddExpense={(item) => {
+                  setExpenseDraft({
+                    id: Date.now(),
+                    title: item.location,
+                    category: mapItineraryToExpenseCategory(item.category, item.location),
+                  });
+                  setCurrentTab('money');
+                }}
               />
             </motion.div>
           )}
@@ -92,7 +143,10 @@ export default function App() {
               <MoneyTab
                 trip={store.activeTrip}
                 selectedDate={store.selectedDate}
+                expenseDraft={expenseDraft}
+                onConsumeDraft={() => setExpenseDraft(null)}
                 onUpdateExchangeRate={store.updateExchangeRate}
+                onUpdateCustomRate={store.updateCustomCurrencyRate}
                 onSaveExpense={store.saveExpense}
                 onDeleteExpense={store.deleteExpense}
                 onMarkTransferSettled={store.markTransferSettled}
@@ -178,9 +232,9 @@ export default function App() {
 
       <ConfirmModal
         open={Boolean(deletingTrip)}
-        title="移除行程"
-        message={`確定要移除「${deletingTrip?.title ?? ''}」嗎？此操作無法復原。`}
-        confirmText="確認移除"
+        title={deleteModalTitle}
+        message={deleteModalMessage}
+        confirmText={deleteModalConfirmText}
         danger
         onCancel={() => setDeletingTripId(null)}
         onConfirm={() => {

@@ -1,22 +1,36 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ITINERARY_CATEGORIES, ItineraryCategory, ItineraryItem } from '../types/trip';
+import { TripDateInfo } from '../utils/date';
 
 interface ItineraryModalProps {
   open: boolean;
   initialItem: ItineraryItem | null;
-  onSave: (item: Omit<ItineraryItem, 'id'> & { id?: string }) => void;
+  dates?: TripDateInfo[];
+  selectedDate?: string;
+  onSave: (item: Omit<ItineraryItem, 'id'> & { id?: string; targetDate?: string }) => void;
   onClose: () => void;
 }
 
-export function ItineraryModal({ open, initialItem, onSave, onClose }: ItineraryModalProps) {
+export function ItineraryModal({
+  open,
+  initialItem,
+  dates,
+  selectedDate,
+  onSave,
+  onClose,
+}: ItineraryModalProps) {
   const [time, setTime] = useState('10:00');
   const [category, setCategory] = useState<ItineraryCategory>('景點');
   const [location, setLocation] = useState('');
   const [note, setNote] = useState('');
+  const [chosenDate, setChosenDate] = useState(selectedDate ?? '');
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     if (open) {
+      submittingRef.current = false;
+      setChosenDate(selectedDate ?? '');
       if (initialItem) {
         setTime(initialItem.time);
         setCategory(initialItem.category);
@@ -29,20 +43,24 @@ export function ItineraryModal({ open, initialItem, onSave, onClose }: Itinerary
         setNote('');
       }
     }
-  }, [open, initialItem]);
+  }, [open, initialItem, selectedDate]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!location.trim()) return;
+    if (!location.trim() || !open || submittingRef.current) return;
+    submittingRef.current = true;
     onSave({
       id: initialItem?.id,
       time: time || '10:00',
       category,
       location: location.trim(),
       note: note.trim(),
+      ...(chosenDate ? { targetDate: chosenDate } : {}),
     });
     onClose();
   };
+
+  const showDatePicker = Boolean(dates && dates.length > 1 && selectedDate);
 
   return (
     <AnimatePresence>
@@ -78,6 +96,29 @@ export function ItineraryModal({ open, initialItem, onSave, onClose }: Itinerary
             </div>
 
             <div className="space-y-4">
+              {showDatePicker && dates && (
+                <div>
+                  <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">日期</label>
+                  <div className="relative">
+                    <select
+                      aria-label="行程日期"
+                      value={chosenDate}
+                      onChange={(e) => setChosenDate(e.target.value)}
+                      className="w-full bg-slate-50 border border-slate-200 p-3 rounded-xl outline-none text-sm appearance-none focus:border-orange-400 transition-colors shadow-sm font-bold text-slate-700"
+                    >
+                      {dates.map((d, idx) => (
+                        <option key={d.fullDate} value={d.fullDate}>
+                          Day {idx + 1} · {d.dayDisplay} ({d.weekday})
+                        </option>
+                      ))}
+                    </select>
+                    <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-3 text-slate-500">
+                      <i className="fa-solid fa-chevron-down text-xs" />
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="flex gap-3">
                 <div className="w-1/3">
                   <label className="text-xs font-bold text-slate-400 ml-1 mb-1 block">時間</label>

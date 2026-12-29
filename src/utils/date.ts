@@ -95,3 +95,35 @@ export function formatShortDate(ymd: string): string {
   const d = parseLocalDate(ymd);
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
+
+/**
+ * 計算兩個 YYYY-MM-DD 日期之間相差的天數（toYmd - fromYmd）
+ */
+export function diffDays(fromYmd: string, toYmd: string): number {
+  const from = parseLocalDate(fromYmd);
+  const to = parseLocalDate(toYmd);
+  return Math.round((to.getTime() - from.getTime()) / (1000 * 60 * 60 * 24));
+}
+
+/**
+ * 將 YYYY-MM-DD 日期平移指定天數
+ */
+export function shiftDateString(ymd: string, deltaDays: number): string {
+  const d = parseLocalDate(ymd);
+  const shifted = new Date(d.getFullYear(), d.getMonth(), d.getDate() + deltaDays, 12, 0, 0);
+  return formatLocalDate(shifted);
+}
+
+/**
+ * 取得預設的新行程日期區間（從本地今天起算共 days 天）
+ */
+export function getDefaultTripDateRange(days = 5): { startDate: string; endDate: string } {
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0);
+  const safeDays = Math.max(1, days);
+  const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + (safeDays - 1), 12, 0, 0);
+  return {
+    startDate: formatLocalDate(start),
+    endDate: formatLocalDate(end),
+  };
+}
