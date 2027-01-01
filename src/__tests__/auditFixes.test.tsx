@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, renderHook, act, screen, fireEvent } from '@testing-library/react';
+import { render, renderHook, act, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Header } from '../components/Header';
 import { MoneyTab } from '../components/MoneyTab';
@@ -183,9 +183,10 @@ describe('Phase 1-3 comprehensive audit regression tests', () => {
     expect(screen.queryByRole('button', { name: '移除旅伴' })).not.toBeInTheDocument();
   });
 
-  it('shifts dates when shiftDates is true and clamps out-of-range items when shortened', () => {
+  it('shifts dates when shiftDates is true and clamps out-of-range items when shortened', async () => {
     const onToast = vi.fn();
     const { result } = renderHook(() => useTripStore(onToast));
+    await waitFor(() => expect(result.current.authReady).toBe(true));
 
     const origStart = result.current.activeTrip.startDate; // 2026-08-14
     const origEnd = result.current.activeTrip.endDate; // 2026-08-16
@@ -330,9 +331,10 @@ describe('Phase 1-3 comprehensive audit regression tests', () => {
     ).toBe('');
   });
 
-  it('stores single foreign-currency settlements in native currency so changing exchangeRate preserves settled balance', () => {
+  it('stores single foreign-currency settlements in native currency so changing exchangeRate preserves settled balance', async () => {
     const onToast = vi.fn();
     const { result } = renderHook(() => useTripStore(onToast));
+    await waitFor(() => expect(result.current.authReady).toBe(true));
 
     // Starter demo trip is JPY-only
     const initialSettlement = calculateSettlement(

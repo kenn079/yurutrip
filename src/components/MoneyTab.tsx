@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   CURRENCY_MAP,
+  CURRENCY_OPTIONS,
   CurrencyCode,
   EXPENSE_CATEGORIES,
   ExpenseCategory,
@@ -10,7 +11,7 @@ import {
   getExpenseEmoji,
   Trip,
 } from '../types/trip';
-import { formatShortDate } from '../utils/date';
+import { formatShortDate, generateTripDates } from '../utils/date';
 import {
   calculateSettlement,
   calculateTripTotals,
@@ -66,8 +67,14 @@ export function MoneyTab({
   const amountInputRef = useRef<HTMLInputElement | null>(null);
   const prevMemberIdsRef = useRef<string[]>(trip.members.map((m) => m.id));
 
+  const tripDates = useMemo(
+    () => generateTripDates(trip.startDate, trip.endDate),
+    [trip.startDate, trip.endDate]
+  );
+
   // 記帳表單狀態
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [expenseDate, setExpenseDate] = useState<string>(selectedDate);
   const [category, setCategory] = useState<ExpenseCategory>('食');
   const [title, setTitle] = useState('');
   const [amountStr, setAmountStr] = useState('');
@@ -86,6 +93,7 @@ export function MoneyTab({
   // 當切換行程時，完整重設記帳表單（避免殘留舊行程的編輯內容）
   useEffect(() => {
     setEditingId(null);
+    setExpenseDate(selectedDate);
     setCategory('食');
     setTitle('');
     setAmountStr('');
@@ -99,11 +107,19 @@ export function MoneyTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trip.id]);
 
+  // 非編輯狀態下跟隨頂部目前選擇的日期
+  useEffect(() => {
+    if (!editingId) {
+      setExpenseDate(selectedDate);
+    }
+  }, [selectedDate, editingId]);
+
   // 若從行程卡點擊「記這站的花費」跳轉而來，自動帶入名稱與分類並聚焦金額欄
   useEffect(() => {
     if (!expenseDraft) return;
     setSubTab('records');
     setEditingId(null);
+    setExpenseDate(selectedDate);
     setCategory(expenseDraft.category);
     setTitle(expenseDraft.title);
     setAmountStr('');
@@ -131,6 +147,7 @@ export function MoneyTab({
   useEffect(() => {
     if (editingId && !trip.expenses.some((e) => e.id === editingId)) {
       setEditingId(null);
+      setExpenseDate(selectedDate);
       setCategory('食');
       setTitle('');
       setAmountStr('');
@@ -199,8 +216,11 @@ export function MoneyTab({
         set.add(exp.currency);
       }
     }
+    if (currency !== 'TWD' && currency !== trip.currency) {
+      set.add(currency);
+    }
     return Array.from(set);
-  }, [trip.expenses, trip.currency]);
+  }, [trip.expenses, trip.currency, currency]);
 
   useEffect(() => {
     setSecondaryRateInputs((prev) => {
@@ -269,6 +289,7 @@ export function MoneyTab({
 
   const resetForm = () => {
     setEditingId(null);
+    setExpenseDate(selectedDate);
     setCategory('食');
     setTitle('');
     setAmountStr('');
@@ -282,6 +303,7 @@ export function MoneyTab({
   const startEditExpense = (exp: ExpenseRecord) => {
     if (exp.type === 'settlement') return;
     setEditingId(exp.id);
+    setExpenseDate(exp.date);
     setCategory(exp.category);
     setTitle(exp.title);
     setAmountStr(String(exp.amount));
@@ -341,9 +363,7 @@ export function MoneyTab({
 
     onSaveExpense({
       id: editingId ?? undefined,
-      date: editingId
-        ? trip.expenses.find((x) => x.id === editingId)?.date ?? selectedDate
-        : selectedDate,
+      date: expenseDate || selectedDate,
       type: 'expense',
       category,
       title: title.trim(),
@@ -564,20 +584,42 @@ export function MoneyTab({
             onSubmit={handleSubmitExpense}
             className="bg-white p-4 sm:p-5 rounded-2xl shadow-sm space-y-3.5 mb-5 border-2 border-orange-100"
           >
-            <div className="flex justify-between items-center">
-              <h3 className="text-sm font-bold text-slate-700 flex items-center">
+            <div className="flex justify-between items-center gap-2">
+              <h3 className="text-sm font-bold text-slate-700 flex items-center flex-none">
                 <i className="fa-solid fa-pen-nib mr-2 text-orange-400" />
                 {editingId ? '編輯支出' : '記一筆'}
               </h3>
-              {editingId && (
-                <button
-                  type="button"
-                  onClick={resetForm}
-                  className="text-xs text-slate-400 hover:text-slate-600 font-bold"
-                >
-                  取消編輯
-                </button>
-              )}
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="relative flex-none">
+                  <select
+                    aria-label="支出日期"
+                    value={expenseDate}
+                    onChange={(e) => setExpenseDate(e.target.value)}
+                    className="bg-orange-50/80 border border-orange-200/80 rounded-lg text-[11px] font-bold text-slate-600 pl-2 pr-6 py-1 outline-none focus:border-orange-300 appearance-none cursor-pointer"
+                  >
+                    {!tripDates.some((d) => d.fullDate === expenseDate) && expenseDate && (
+                      <option value={expenseDate}>
+                        {formatShortDate(expenseDate)} ({expenseDate})
+                      </option>
+                    )}
+                    {tripDates.map((d, idx) => (
+                      <option key={d.fullDate} value={d.fullDate}>
+                        Day {idx + 1} · {d.dayDisplay} ({d.weekday})
+                      </option>
+                    ))}
+                  </select>
+                  <i className="fa-solid fa-chevron-down text-[9px] text-orange-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+                </div>
+                {editingId && (
+                  <button
+                    type="button"
+                    onClick={resetForm}
+                    className="text-xs text-slate-400 hover:text-slate-600 font-bold flex-none whitespace-nowrap"
+                  >
+                    取消編輯
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="flex items-center gap-2 w-full">
@@ -601,44 +643,59 @@ export function MoneyTab({
               />
             </div>
 
-            <div className="flex items-center gap-2 w-full">
-              {(trip.currency !== 'TWD' || currency !== 'TWD') && (
-                <div className="flex bg-slate-50 rounded-xl p-1 gap-1 border border-slate-100 flex-none">
-                  {trip.currency !== 'TWD' && (
-                    <button
-                      type="button"
-                      onClick={() => setCurrency(trip.currency)}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
-                        currency === trip.currency
-                          ? 'bg-white shadow-sm text-blue-600 border border-blue-100'
-                          : 'text-slate-400 hover:text-slate-600'
-                      }`}
-                    >
-                      {trip.currency}
-                    </button>
-                  )}
-                  {currency !== trip.currency && currency !== 'TWD' && (
-                    <button
-                      type="button"
-                      onClick={() => setCurrency(currency)}
-                      className="px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap bg-white shadow-sm text-purple-600 border border-purple-100"
-                    >
-                      {currency}
-                    </button>
-                  )}
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full">
+              <div className="flex items-center bg-slate-50 rounded-xl p-1 gap-1 border border-slate-100 flex-none max-w-full">
+                {trip.currency !== 'TWD' && (
                   <button
                     type="button"
-                    onClick={() => setCurrency('TWD')}
+                    onClick={() => setCurrency(trip.currency)}
                     className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
-                      currency === 'TWD'
-                        ? 'bg-white shadow-sm text-green-600 border border-green-100'
+                      currency === trip.currency
+                        ? 'bg-white shadow-sm text-blue-600 border border-blue-100'
                         : 'text-slate-400 hover:text-slate-600'
                     }`}
                   >
-                    TWD
+                    {trip.currency}
                   </button>
-                </div>
-              )}
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCurrency('TWD')}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
+                    currency === 'TWD'
+                      ? 'bg-white shadow-sm text-green-600 border border-green-100'
+                      : 'text-slate-400 hover:text-slate-600'
+                  }`}
+                >
+                  TWD
+                </button>
+                <select
+                  aria-label="其他幣別"
+                  value={currency !== 'TWD' && currency !== trip.currency ? currency : ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val) {
+                      setCurrency(val as CurrencyCode);
+                    }
+                  }}
+                  className={`px-2 py-1.5 rounded-lg text-xs font-bold transition-all outline-none cursor-pointer ${
+                    currency !== 'TWD' && currency !== trip.currency
+                      ? 'bg-white shadow-sm text-purple-600 border border-purple-100'
+                      : 'bg-transparent text-slate-400 hover:text-slate-600'
+                  }`}
+                >
+                  <option value="">
+                    {trip.currency === 'TWD' ? '+ 外幣' : '+ 其他'}
+                  </option>
+                  {CURRENCY_OPTIONS.filter(
+                    (c) => c.code !== 'TWD' && c.code !== trip.currency
+                  ).map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <input
                 ref={amountInputRef}
                 value={amountStr}
@@ -647,7 +704,7 @@ export function MoneyTab({
                 step="any"
                 min="0"
                 placeholder={`金額 (${currencySymbol})`}
-                className="flex-1 min-w-0 w-full bg-slate-50 p-2.5 rounded-xl text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-colors font-mono"
+                className="flex-1 min-w-[110px] w-full bg-slate-50 p-2.5 rounded-xl text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-colors font-mono"
               />
             </div>
 

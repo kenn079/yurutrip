@@ -4,6 +4,7 @@ import {
   arrayUnion,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   DocumentData,
   getDoc,
@@ -15,14 +16,224 @@ import {
   UpdateData,
   updateDoc,
   where,
+  WriteBatch,
   writeBatch,
   Unsubscribe,
 } from 'firebase/firestore';
 import { db } from './firebase';
-import { FriendRequest, MEMBER_COLORS, Trip, TripMember, UserProfile } from '../types/trip';
+import {
+  ExpenseRecord,
+  FriendRequest,
+  ItineraryItem,
+  MEMBER_COLORS,
+  Trip,
+  TripMember,
+  UserProfile,
+} from '../types/trip';
 import { extractInviteCode } from '../utils/seedData';
 
 const syncedInviteCodesCache = new Set<string>();
+const migratedTripsCache = new Set<string>();
+
+interface CloudItineraryItemDoc extends ItineraryItem {
+  date: string;
+  order: number;
+}
+
+function cleanForFirestore<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function groupItineraryDocs(docs: CloudItineraryItemDoc[]): Record<string, ItineraryItem[]> {
+  const grouped = new Map<string, CloudItineraryItemDoc[]>();
+  for (const d of docs) {
+    if (!d || typeof d.date !== 'string' || !d.date) continue;
+    const list = grouped.get(d.date) ?? [];
+    list.push(d);
+    grouped.set(d.date, list);
+  }
+  const result: Record<string, ItineraryItem[]> = {};
+  grouped.forEach((list, dateKey) => {
+    list.sort((a, b) => {
+      const orderDiff = (a.order ?? 0) - (b.order ?? 0);
+      if (orderDiff !== 0) return orderDiff;
+      return (a.time || '').localeCompare(b.time || '');
+    });
+    result[dateKey] = list.map(({ date: _d, order: _o, ...item }) => {
+      void _d;
+      void _o;
+      return item;
+    });
+  });
+  return result;
+}
+
+function sortExpensesList(expenses: ExpenseRecord[]): ExpenseRecord[] {
+  return [...expenses].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+}
+
+function mergeExpensesById(inline: ExpenseRecord[], sub: ExpenseRecord[]): ExpenseRecord[] {
+  const map = new Map<string, ExpenseRecord>();
+  for (const e of inline) {
+    if (e?.id) map.set(e.id, e);
+  }
+  for (const e of sub) {
+    if (e?.id) map.set(e.id, e);
+  }
+  return sortExpensesList(Array.from(map.values()));
+}
+
+function mergeItineraryMaps(
+  inline: Record<string, ItineraryItem[]>,
+  sub: Record<string, ItineraryItem[]>
+): Record<string, ItineraryItem[]> {
+  const result: Record<string, ItineraryItem[]> = {};
+  const keys = new Set([...Object.keys(inline || {}), ...Object.keys(sub || {})]);
+  const seenInSub = new Set<string>();
+  Object.values(sub || {}).forEach((list) => list.forEach((item) => seenInSub.add(item.id)));
+
+  keys.forEach((dateKey) => {
+    const subItems = sub[dateKey] || [];
+    const inlineItems = (inline[dateKey] || []).filter((item) => !seenInSub.has(item.id));
+    if (subItems.length > 0 || inlineItems.length > 0) {
+      result[dateKey] = [...subItems, ...inlineItems];
+    }
+  });
+  return result;
+}
+
+async function commitChunkedBatch(ops: Array<(batch: WriteBatch) => void>): Promise<void> {
+  if (!db || ops.length === 0) return;
+  const CHUNK_SIZE = 450;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    const slice = ops.slice(i, i + CHUNK_SIZE);
+    for (const op of slice) op(batch);
+    await batch.commit();
+  }
+}
+
+export async function saveCloudExpense(tripId: string, expense: ExpenseRecord): Promise<void> {
+  if (!db || !tripId || !expense.id) return;
+  const clean = cleanForFirestore(expense);
+  await setDoc(doc(db, 'trips', tripId, 'expenses', expense.id), clean);
+}
+
+export async function deleteCloudExpense(tripId: string, expenseId: string): Promise<void> {
+  if (!db || !tripId || !expenseId) return;
+  await deleteDoc(doc(db, 'trips', tripId, 'expenses', expenseId));
+}
+
+export async function saveCloudItineraryItem(
+  tripId: string,
+  date: string,
+  item: ItineraryItem,
+  order: number
+): Promise<void> {
+  if (!db || !tripId || !item.id) return;
+  const payload = cleanForFirestore<CloudItineraryItemDoc>({
+    ...item,
+    date,
+    order,
+  });
+  await setDoc(doc(db, 'trips', tripId, 'itineraryItems', item.id), payload);
+}
+
+export async function deleteCloudItineraryItem(tripId: string, itemId: string): Promise<void> {
+  if (!db || !tripId || !itemId) return;
+  await deleteDoc(doc(db, 'trips', tripId, 'itineraryItems', itemId));
+}
+
+export async function syncCloudItineraryDayOrders(
+  tripId: string,
+  date: string,
+  items: ItineraryItem[]
+): Promise<void> {
+  if (!db || !tripId) return;
+  const ops = items.map((item, idx) => (batch: WriteBatch) => {
+    const payload = cleanForFirestore<CloudItineraryItemDoc>({
+      ...item,
+      date,
+      order: idx,
+    });
+    batch.set(doc(db!, 'trips', tripId, 'itineraryItems', item.id), payload, { merge: true });
+  });
+  await commitChunkedBatch(ops);
+}
+
+export async function syncCloudTripSubcollections(trip: Trip): Promise<void> {
+  if (!db || !trip.id) return;
+  const ops: Array<(batch: WriteBatch) => void> = [];
+  for (const exp of trip.expenses || []) {
+    if (!exp?.id) continue;
+    const clean = cleanForFirestore(exp);
+    ops.push((batch) => {
+      batch.set(doc(db!, 'trips', trip.id, 'expenses', exp.id), clean);
+    });
+  }
+  for (const [dateKey, list] of Object.entries(trip.itinerary || {})) {
+    if (!Array.isArray(list)) continue;
+    list.forEach((item, idx) => {
+      if (!item?.id) return;
+      const payload = cleanForFirestore<CloudItineraryItemDoc>({
+        ...item,
+        date: dateKey,
+        order: idx,
+      });
+      ops.push((batch) => {
+        batch.set(doc(db!, 'trips', trip.id, 'itineraryItems', item.id), payload);
+      });
+    });
+  }
+  await commitChunkedBatch(ops);
+}
+
+export async function hydrateTripWithSubcollections(tripId: string, rawTrip: Trip): Promise<Trip> {
+  if (!db) return rawTrip;
+  const [expSnap, itSnap] = await Promise.all([
+    getDocs(collection(db, 'trips', tripId, 'expenses')),
+    getDocs(collection(db, 'trips', tripId, 'itineraryItems')),
+  ]);
+  const subExpenses = sortExpensesList(
+    expSnap.docs.map((d) => ({ ...(d.data() as ExpenseRecord), id: d.id }))
+  );
+  const subItinerary = groupItineraryDocs(
+    itSnap.docs.map((d) => ({ ...(d.data() as CloudItineraryItemDoc), id: d.id }))
+  );
+
+  if (rawTrip.storageVersion === 2) {
+    return {
+      ...rawTrip,
+      id: tripId,
+      expenses: subExpenses,
+      itinerary: subItinerary,
+    };
+  }
+
+  return {
+    ...rawTrip,
+    id: tripId,
+    expenses: mergeExpensesById(rawTrip.expenses || [], subExpenses),
+    itinerary: mergeItineraryMaps(rawTrip.itinerary || {}, subItinerary),
+  };
+}
+
+async function migrateLegacyTripSubcollections(rawTrip: Trip): Promise<void> {
+  if (!db || !rawTrip.id || rawTrip.storageVersion === 2) return;
+  if (migratedTripsCache.has(rawTrip.id)) return;
+  migratedTripsCache.add(rawTrip.id);
+  try {
+    await syncCloudTripSubcollections(rawTrip);
+    await updateDoc(doc(db, 'trips', rawTrip.id), {
+      storageVersion: 2,
+      expenses: [],
+      itinerary: {},
+    });
+  } catch (err) {
+    migratedTripsCache.delete(rawTrip.id);
+    console.warn('[Firestore] migrateLegacyTripSubcollections error:', err);
+  }
+}
 
 const FRIEND_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -66,9 +277,14 @@ async function generateUniqueFriendCode(uid: string): Promise<string> {
   return makeFriendCodeFromUid(`${uid}_${Date.now()}`, 0);
 }
 
+function getUserPrivatePrefsRef(uid: string) {
+  return doc(db!, 'users', uid, 'private', 'preferences');
+}
+
 export async function ensureUserProfile(user: User): Promise<UserProfile> {
   if (!db) throw new Error('尚未連線雲端同步服務');
   const userRef = doc(db, 'users', user.uid);
+  const prefsRef = getUserPrivatePrefsRef(user.uid);
   const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
 
   const buildFallbackProfile = (): UserProfile => ({
@@ -88,62 +304,110 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
   } catch (err) {
     if (isOffline) {
       const fallback = buildFallbackProfile();
-      void setDoc(userRef, fallback, { merge: true }).catch(() => {});
+      const { lastActiveTripId: _privateTripId, ...publicFallback } = fallback;
+      void _privateTripId;
+      void setDoc(userRef, publicFallback, { merge: true }).catch(() => {});
       return fallback;
     }
     throw err;
   }
 
+  let privateLastActiveTripId: string | null = null;
+  try {
+    const prefsSnap = await getDoc(prefsRef);
+    if (prefsSnap.exists()) {
+      const prefsData = prefsSnap.data() as { lastActiveTripId?: string | null };
+      privateLastActiveTripId =
+        typeof prefsData.lastActiveTripId === 'string' ? prefsData.lastActiveTripId : null;
+    }
+  } catch {
+    // 離線或尚未建立私人偏好文件時略過
+  }
+
   if (snap.exists()) {
-    const existing = snap.data() as UserProfile;
-    const updated: Partial<UserProfile> = {
+    const existing = snap.data() as UserProfile & { lastActiveTripId?: string | null };
+    const hasLegacyPublicTripId = existing.lastActiveTripId !== undefined;
+    const legacyTripId =
+      typeof existing.lastActiveTripId === 'string' ? existing.lastActiveTripId : null;
+    const resolvedLastActiveTripId = privateLastActiveTripId ?? legacyTripId;
+
+    const updated: Record<string, unknown> = {
       email: (user.email || existing.email || '').toLowerCase(),
       displayName: user.displayName || existing.displayName || '露營旅人',
       photoURL: user.photoURL || existing.photoURL || '',
       friendCode: existing.friendCode || makeFriendCodeFromUid(user.uid),
       updatedAt: Date.now(),
     };
+    if (hasLegacyPublicTripId) {
+      updated.lastActiveTripId = deleteField();
+    }
+
     if (isOffline) {
       void setDoc(userRef, updated, { merge: true }).catch(() => {});
     } else {
       await setDoc(userRef, updated, { merge: true });
+      if (!privateLastActiveTripId && legacyTripId) {
+        try {
+          await setDoc(
+            prefsRef,
+            { lastActiveTripId: legacyTripId, updatedAt: Date.now() },
+            { merge: true }
+          );
+        } catch {
+          // 遷移私人偏好失敗不阻擋登入
+        }
+      }
     }
+
+    const { lastActiveTripId: _ignored, ...restExisting } = existing;
+    void _ignored;
     return {
-      ...existing,
-      ...updated,
+      ...restExisting,
+      email: updated.email as string,
+      displayName: updated.displayName as string,
+      photoURL: updated.photoURL as string,
+      friendCode: updated.friendCode as string,
+      updatedAt: updated.updatedAt as number,
       uid: user.uid,
       friends: Array.isArray(existing.friends) ? existing.friends : [],
+      lastActiveTripId: resolvedLastActiveTripId,
     };
   }
 
   const friendCode = isOffline
     ? makeFriendCodeFromUid(user.uid)
     : await generateUniqueFriendCode(user.uid);
-  const profile: UserProfile = {
+  const publicProfile = {
     uid: user.uid,
     email: (user.email || '').toLowerCase(),
     displayName: user.displayName || '露營旅人',
     photoURL: user.photoURL || '',
     friendCode,
-    friends: [],
-    lastActiveTripId: null,
+    friends: [] as string[],
     updatedAt: Date.now(),
   };
   if (isOffline) {
-    void setDoc(userRef, profile).catch(() => {});
+    void setDoc(userRef, publicProfile).catch(() => {});
   } else {
-    await setDoc(userRef, profile);
+    await setDoc(userRef, publicProfile);
   }
-  return profile;
+  return {
+    ...publicProfile,
+    lastActiveTripId: privateLastActiveTripId,
+  };
 }
 
 export async function updateUserLastActiveTrip(uid: string, tripId: string): Promise<void> {
   if (!db) return;
   try {
-    await updateDoc(doc(db, 'users', uid), {
-      lastActiveTripId: tripId,
-      updatedAt: Date.now(),
-    });
+    await setDoc(
+      getUserPrivatePrefsRef(uid),
+      {
+        lastActiveTripId: tripId,
+        updatedAt: Date.now(),
+      },
+      { merge: true }
+    );
   } catch {
     // 非關鍵背景同步，失敗不影響操作
   }
@@ -306,11 +570,62 @@ export function subscribeUserTrips(
 ): Unsubscribe {
   if (!db) return () => {};
   const q = query(collection(db, 'trips'), where('memberUids', 'array-contains', uid));
-  return onSnapshot(
+
+  interface SubListenerEntry {
+    unsubExpenses: Unsubscribe;
+    unsubItinerary: Unsubscribe;
+    expenses: ExpenseRecord[] | null;
+    itinerary: Record<string, ItineraryItem[]> | null;
+  }
+
+  let parentTrips: Trip[] = [];
+  const subListeners = new Map<string, SubListenerEntry>();
+
+  const emitCombined = () => {
+    const combined = parentTrips.map((t) => {
+      const sub = subListeners.get(t.id);
+      if (t.storageVersion === 2) {
+        return {
+          ...t,
+          expenses: sub?.expenses ?? [],
+          itinerary: sub?.itinerary ?? {},
+        };
+      }
+      return {
+        ...t,
+        expenses: sub?.expenses
+          ? mergeExpensesById(t.expenses || [], sub.expenses)
+          : t.expenses || [],
+        itinerary: sub?.itinerary
+          ? mergeItineraryMaps(t.itinerary || {}, sub.itinerary)
+          : t.itinerary || {},
+      };
+    });
+    combined.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    callback(combined);
+  };
+
+  const cleanupSubListener = (tripId: string) => {
+    const entry = subListeners.get(tripId);
+    if (!entry) return;
+    entry.unsubExpenses();
+    entry.unsubItinerary();
+    subListeners.delete(tripId);
+  };
+
+  const unsubParent = onSnapshot(
     q,
     (snap) => {
       const list = snap.docs.map((d) => ({ ...(d.data() as Trip), id: d.id }));
-      list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      parentTrips = list;
+
+      const activeIds = new Set(list.map((t) => t.id));
+      Array.from(subListeners.keys()).forEach((tripId) => {
+        if (!activeIds.has(tripId)) {
+          cleanupSubListener(tripId);
+        }
+      });
+
       for (const t of list) {
         if (t.ownerUid === uid && t.inviteCode) {
           const cacheKey = `${t.inviteCode.toUpperCase()}:${t.id}`;
@@ -319,25 +634,123 @@ export function subscribeUserTrips(
             void syncTripInviteIndex(t);
           }
         }
+
+        const hasInlineLegacyData =
+          t.storageVersion !== 2 &&
+          ((t.expenses && t.expenses.length > 0) ||
+            (t.itinerary && Object.values(t.itinerary).some((arr) => arr && arr.length > 0)));
+        if (hasInlineLegacyData) {
+          void migrateLegacyTripSubcollections(t);
+        }
+
+        if (!subListeners.has(t.id)) {
+          const entry: SubListenerEntry = {
+            unsubExpenses: () => {},
+            unsubItinerary: () => {},
+            expenses: null,
+            itinerary: null,
+          };
+          entry.unsubExpenses = onSnapshot(
+            collection(db!, 'trips', t.id, 'expenses'),
+            (expSnap) => {
+              entry.expenses = sortExpensesList(
+                expSnap.docs.map((d) => ({ ...(d.data() as ExpenseRecord), id: d.id }))
+              );
+              emitCombined();
+            },
+            (err) => {
+              console.warn('[Firestore] subscribe expenses error:', err);
+            }
+          );
+          entry.unsubItinerary = onSnapshot(
+            collection(db!, 'trips', t.id, 'itineraryItems'),
+            (itSnap) => {
+              entry.itinerary = groupItineraryDocs(
+                itSnap.docs.map((d) => ({ ...(d.data() as CloudItineraryItemDoc), id: d.id }))
+              );
+              emitCombined();
+            },
+            (err) => {
+              console.warn('[Firestore] subscribe itineraryItems error:', err);
+            }
+          );
+          subListeners.set(t.id, entry);
+        }
       }
-      callback(list);
+
+      emitCombined();
     },
     (err) => {
       if (onError) onError(err);
     }
   );
+
+  return () => {
+    unsubParent();
+    Array.from(subListeners.keys()).forEach((tripId) => cleanupSubListener(tripId));
+  };
+}
+
+export async function rotateTripInviteCode(
+  tripId: string,
+  oldInviteCode: string,
+  newInviteCode: string,
+  ownerUid: string | null
+): Promise<void> {
+  if (!db) return;
+  const normalizedOld = oldInviteCode.trim().toUpperCase();
+  const normalizedNew = newInviteCode.trim().toUpperCase();
+  if (!normalizedNew || !tripId) return;
+
+  await setDoc(doc(db, 'tripInvites', normalizedNew), {
+    tripId,
+    inviteCode: normalizedNew,
+    ownerUid: ownerUid ?? null,
+    updatedAt: Date.now(),
+  });
+  syncedInviteCodesCache.add(`${normalizedNew}:${tripId}`);
+
+  if (normalizedOld && normalizedOld !== normalizedNew) {
+    try {
+      await deleteDoc(doc(db, 'tripInvites', normalizedOld));
+      syncedInviteCodesCache.delete(`${normalizedOld}:${tripId}`);
+    } catch (err) {
+      console.warn('[Firestore] delete old tripInvite error:', err);
+    }
+  }
 }
 
 export async function saveCloudTrip(
   trip: Trip,
-  patch?: Record<string, unknown>
+  patch?: Record<string, unknown>,
+  options?: { previousInviteCode?: string }
 ): Promise<void> {
   if (!db) return;
   const tripRef = doc(db, 'trips', trip.id);
   if (patch && Object.keys(patch).length > 0) {
-    const cleanPatch = JSON.parse(JSON.stringify(patch)) as UpdateData<DocumentData>;
+    const cleanPatch = cleanForFirestore(patch) as Record<string, unknown>;
+    // 禁止以 patch 覆寫父文件的整包 expenses 或 itinerary 陣列
+    delete cleanPatch.expenses;
+    delete cleanPatch.itinerary;
+    Object.keys(cleanPatch).forEach((k) => {
+      if (k.startsWith('itinerary.')) delete cleanPatch[k];
+    });
+    if (Object.keys(cleanPatch).length === 0) return;
+
     try {
-      await updateDoc(tripRef, cleanPatch);
+      await updateDoc(tripRef, cleanPatch as UpdateData<DocumentData>);
+      if (
+        options?.previousInviteCode &&
+        trip.inviteCode &&
+        options.previousInviteCode.toUpperCase() !== trip.inviteCode.toUpperCase()
+      ) {
+        await rotateTripInviteCode(
+          trip.id,
+          options.previousInviteCode,
+          trip.inviteCode,
+          trip.ownerUid
+        );
+      }
       return;
     } catch (err) {
       const code = (err as { code?: string })?.code;
@@ -346,15 +759,52 @@ export async function saveCloudTrip(
       }
     }
   }
-  const cleanTrip = JSON.parse(JSON.stringify(trip)) as Trip;
-  await setDoc(tripRef, cleanTrip);
-  await syncTripInviteIndex(cleanTrip);
+  const cleanTrip = cleanForFirestore(trip);
+  const parentDoc: Trip = {
+    ...cleanTrip,
+    expenses: [],
+    itinerary: {},
+    storageVersion: 2,
+  };
+  await setDoc(tripRef, parentDoc);
+  await syncCloudTripSubcollections(cleanTrip);
+  if (
+    options?.previousInviteCode &&
+    cleanTrip.inviteCode &&
+    options.previousInviteCode.toUpperCase() !== cleanTrip.inviteCode.toUpperCase()
+  ) {
+    await rotateTripInviteCode(
+      cleanTrip.id,
+      options.previousInviteCode,
+      cleanTrip.inviteCode,
+      cleanTrip.ownerUid
+    );
+  } else {
+    await syncTripInviteIndex(cleanTrip);
+  }
 }
 
 export async function deleteOrLeaveCloudTrip(trip: Trip, uid: string): Promise<void> {
   if (!db) return;
   const tripRef = doc(db, 'trips', trip.id);
   if (trip.ownerUid === uid) {
+    // Firestore 不會自動連帶刪除子集合，先分批清理 expenses 與 itineraryItems
+    try {
+      const [expSnap, itSnap] = await Promise.all([
+        getDocs(collection(db, 'trips', trip.id, 'expenses')),
+        getDocs(collection(db, 'trips', trip.id, 'itineraryItems')),
+      ]);
+      const ops: Array<(batch: WriteBatch) => void> = [];
+      expSnap.docs.forEach((d) => {
+        ops.push((batch) => batch.delete(d.ref));
+      });
+      itSnap.docs.forEach((d) => {
+        ops.push((batch) => batch.delete(d.ref));
+      });
+      await commitChunkedBatch(ops);
+    } catch (err) {
+      console.warn('[Firestore] cleanup subcollections error:', err);
+    }
     await deleteDoc(tripRef);
     if (trip.inviteCode) {
       try {
@@ -434,107 +884,156 @@ function upsertMemberInList(
   ];
 }
 
+export interface JoinTripResult {
+  trip: Trip;
+  unclaimedVirtualMembers: TripMember[];
+  alreadyMember: boolean;
+}
+
 export async function joinTripByInviteCode(
   code: string,
-  userProfile: UserProfile
-): Promise<Trip> {
+  userProfile: UserProfile,
+  options?: { deferMemberUpsertIfVirtual?: boolean }
+): Promise<JoinTripResult> {
   if (!db) throw new Error('請先登入 Google 帳號後再加入行程');
   const normalized = extractInviteCode(code);
   if (!normalized) throw new Error('請輸入邀請碼');
 
-  // 優先透過 tripInvites 索引單筆查詢（配合收緊後的 Firestore 安全性規則）
+  // 僅透過 tripInvites 索引單筆查詢，並於更新時帶上綁定 UID 的邀請碼證明（lastJoinProof）
+  const inviteSnap = await getDoc(doc(db, 'tripInvites', normalized));
+  if (!inviteSnap.exists()) {
+    throw new Error('找不到此邀請碼對應的行程，請確認輸入是否正確');
+  }
+  const tripId = (inviteSnap.data() as { tripId?: string }).tripId;
+  if (!tripId) {
+    throw new Error('找不到此邀請碼對應的行程，請確認輸入是否正確');
+  }
+
+  const tripRef = doc(db, 'trips', tripId);
+  const now = Date.now();
+  // 第一步：原子追加自己的 UID 至 memberUids 並附上 lastJoinProof 以通過 Firestore 規則驗證
   try {
-    const inviteSnap = await getDoc(doc(db, 'tripInvites', normalized));
-    if (inviteSnap.exists()) {
-      const tripId = (inviteSnap.data() as { tripId?: string }).tripId;
-      if (tripId) {
-        const tripRef = doc(db, 'trips', tripId);
-        const now = Date.now();
-        // 第一步：原子追加自己的 UID 至 memberUids 以取得讀取權限
-        try {
-          await updateDoc(tripRef, {
-            memberUids: arrayUnion(userProfile.uid),
-            updatedAt: now,
-          });
-        } catch (joinErr) {
-          // 若已在 memberUids 中，size == size + 1 規則可能拒絕無變化更新，繼續嘗試讀取
-          const codeStr = (joinErr as { code?: string })?.code;
-          if (codeStr !== 'permission-denied') {
-            throw joinErr;
-          }
-        }
-
-        // 第二步：以成員身分讀取行程資料
-        const tripSnap = await getDoc(tripRef);
-        if (!tripSnap.exists()) {
-          throw new Error('找不到此邀請碼對應的行程，請確認輸入是否正確');
-        }
-        const trip = tripSnap.data() as Trip;
-        const updatedMembers = upsertMemberInList(trip.members || [], userProfile, '新旅伴');
-        const updatedUids = Array.from(new Set([...(trip.memberUids || []), userProfile.uid]));
-        const updatedAt = Date.now();
-
-        // 第三步：更新成員清單中的個人顯示資料
-        await updateDoc(tripRef, {
-          members: updatedMembers,
-          updatedAt,
-        });
-
-        return {
-          ...trip,
-          members: updatedMembers,
-          memberUids: updatedUids,
-          updatedAt,
-        };
-      }
-    }
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('找不到此邀請碼')) {
-      throw err;
-    }
-    const errCode = (err as { code?: string })?.code;
-    if (errCode !== 'permission-denied' && errCode !== 'not-found') {
-      console.warn('[Firestore] joinTripByInviteCode index lookup fallback:', err);
+    await updateDoc(tripRef, {
+      memberUids: arrayUnion(userProfile.uid),
+      lastJoinProof: `${normalized}_${userProfile.uid}`,
+      updatedAt: now,
+    });
+  } catch (joinErr) {
+    // 若已在 memberUids 中，size == size + 1 規則可能拒絕無變化更新，繼續嘗試讀取確認是否已為成員
+    const codeStr = (joinErr as { code?: string })?.code;
+    if (codeStr !== 'permission-denied') {
+      throw joinErr;
     }
   }
 
-  // 相容舊版規則或尚未建立索引的行程
+  // 第二步：以成員身分讀取行程資料並補齊子集合明細
+  let tripSnap;
   try {
-    const q = query(collection(db, 'trips'), where('inviteCode', '==', normalized), limit(1));
-    const snap = await getDocs(q);
-    if (snap.empty) {
-      throw new Error('找不到此邀請碼對應的行程，請確認輸入是否正確');
-    }
+    tripSnap = await getDoc(tripRef);
+  } catch {
+    throw new Error('邀請碼驗證失敗或已失效，請向主揪確認最新邀請碼');
+  }
+  if (!tripSnap.exists()) {
+    throw new Error('找不到此邀請碼對應的行程，請確認輸入是否正確');
+  }
+  const rawTrip = { ...(tripSnap.data() as Trip), id: tripId };
+  const trip = await hydrateTripWithSubcollections(tripId, rawTrip);
+  const updatedUids = Array.from(new Set([...(trip.memberUids || []), userProfile.uid]));
+  const alreadyMember = (trip.members || []).some(
+    (m) => m.uid === userProfile.uid || m.id === `u_${userProfile.uid}`
+  );
+  const unclaimedVirtualMembers = (trip.members || []).filter((m) => !m.uid);
 
-    const tripDoc = snap.docs[0];
-    const trip = tripDoc.data() as Trip;
-
-    if (trip.memberUids.includes(userProfile.uid)) {
-      return trip;
-    }
-
-    const updatedMembers = upsertMemberInList(trip.members || [], userProfile, '新旅伴');
-    const updatedUids = Array.from(new Set([...(trip.memberUids || []), userProfile.uid]));
-    const updatedAt = Date.now();
-
-    await updateDoc(tripDoc.ref, {
-      members: updatedMembers,
-      memberUids: updatedUids,
-      updatedAt,
-    });
-
+  if (
+    options?.deferMemberUpsertIfVirtual &&
+    !alreadyMember &&
+    unclaimedVirtualMembers.length > 0
+  ) {
     return {
+      trip: {
+        ...trip,
+        memberUids: updatedUids,
+        updatedAt: Date.now(),
+      },
+      unclaimedVirtualMembers,
+      alreadyMember: false,
+    };
+  }
+
+  const updatedMembers = upsertMemberInList(trip.members || [], userProfile, '新旅伴');
+  const updatedAt = Date.now();
+
+  // 第三步：更新成員清單中的個人顯示資料
+  await updateDoc(tripRef, {
+    members: updatedMembers,
+    updatedAt,
+  });
+
+  return {
+    trip: {
       ...trip,
       members: updatedMembers,
       memberUids: updatedUids,
       updatedAt,
-    };
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('找不到此邀請碼')) {
-      throw err;
-    }
-    throw new Error('找不到此邀請碼對應的行程，請確認輸入是否正確');
+    },
+    unclaimedVirtualMembers: [],
+    alreadyMember,
+  };
+}
+
+export async function finalizeJoinedMemberIdentity(
+  tripId: string,
+  userProfile: UserProfile,
+  claimMemberId: string | null
+): Promise<Trip> {
+  if (!db) throw new Error('尚未連線雲端同步服務');
+  const tripRef = doc(db, 'trips', tripId);
+  const tripSnap = await getDoc(tripRef);
+  if (!tripSnap.exists()) {
+    throw new Error('找不到對應的行程');
   }
+  const rawTrip = { ...(tripSnap.data() as Trip), id: tripId };
+  const trip = await hydrateTripWithSubcollections(tripId, rawTrip);
+  const currentMembers = trip.members || [];
+
+  let nextMembers: TripMember[];
+  if (claimMemberId) {
+    const target = currentMembers.find((m) => m.id === claimMemberId);
+    if (!target) {
+      throw new Error('找不到要認領的旅伴');
+    }
+    if (target.uid && target.uid !== userProfile.uid) {
+      throw new Error('此旅伴已被其他成員認領，請重新選擇');
+    }
+    // 保留原 member.id 與 color，僅綁上 Google 帳號資訊，即可無痛繼承全部歷史墊付與分攤紀錄
+    nextMembers = currentMembers.map((m) =>
+      m.id === claimMemberId
+        ? {
+            ...m,
+            name: userProfile.displayName || m.name,
+            uid: userProfile.uid,
+            email: userProfile.email ?? m.email ?? null,
+            photoURL: userProfile.photoURL ?? m.photoURL ?? null,
+          }
+        : m
+    );
+  } else {
+    nextMembers = upsertMemberInList(currentMembers, userProfile, '新旅伴');
+  }
+
+  const updatedUids = Array.from(new Set([...(trip.memberUids || []), userProfile.uid]));
+  const updatedAt = Date.now();
+  await updateDoc(tripRef, {
+    members: nextMembers,
+    updatedAt,
+  });
+
+  return {
+    ...trip,
+    members: nextMembers,
+    memberUids: updatedUids,
+    updatedAt,
+  };
 }
 
 export async function addFriendToTripCloud(trip: Trip, friend: UserProfile): Promise<Trip> {

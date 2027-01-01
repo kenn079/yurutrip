@@ -116,6 +116,7 @@ export interface Trip {
   memberUids: string[];
   ownerUid: string | null;
   inviteCode: string;
+  storageVersion?: number; // 2 = expenses/itinerary stored in Firestore subcollections
   createdAt: number;
   updatedAt: number;
 }

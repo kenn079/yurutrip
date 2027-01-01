@@ -11,6 +11,7 @@ import { CompanionsTab } from './components/CompanionsTab';
 import { TripSwitcherSheet } from './components/TripSwitcherSheet';
 import { TripFormModal } from './components/TripFormModal';
 import { ConfirmModal } from './components/ConfirmModal';
+import { ClaimMemberModal } from './components/ClaimMemberModal';
 import { Toast, ToastAction, ToastMessage } from './components/Toast';
 
 export default function App() {
@@ -244,6 +245,17 @@ export default function App() {
           if (deletingTripId) void store.deleteOrLeaveTrip(deletingTripId);
           setDeletingTripId(null);
         }}
+      />
+
+      <ClaimMemberModal
+        open={Boolean(store.pendingIdentityClaim)}
+        tripTitle={store.pendingIdentityClaim?.trip.title ?? ''}
+        virtualMembers={store.pendingIdentityClaim?.virtualMembers ?? []}
+        expenses={store.pendingIdentityClaim?.trip.expenses ?? []}
+        userDisplayName={store.userProfile?.displayName ?? '我'}
+        isSubmitting={store.isClaimingIdentity}
+        onClaimMember={(memberId) => void store.resolveIdentityClaim(memberId)}
+        onJoinAsNew={() => void store.resolveIdentityClaim(null)}
       />
     </div>
   );

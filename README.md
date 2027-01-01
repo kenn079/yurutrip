@@ -33,19 +33,22 @@ npm run build
 2. 啟用 **Authentication → Sign-in method → Google**。
 3. 啟用 **Firestore Database**，並將本專案根目錄的 `firestore.rules` 內容貼到規則頁面後發布（包含 `users`、`friendRequests`、`tripInvites` 與 `trips` 安全性規則，避免跨帳號讀取或覆寫）。
 4. 在「專案設定」新增一個 Web App，複製設定值。
-5. （選用）預設已內建範例專案 Web Config；若要改連自己的 Firebase 專案，請將 `.env.example` 複製成 `.env` 並填入：
+5. 將 `.env.example` 複製成 `.env` 並填入以下環境變數（未設定時將自動以純本機模式運行，原始碼不再內建硬編碼金鑰）：
    - `VITE_FIREBASE_API_KEY`
    - `VITE_FIREBASE_AUTH_DOMAIN`
    - `VITE_FIREBASE_PROJECT_ID`
    - `VITE_FIREBASE_STORAGE_BUCKET`
    - `VITE_FIREBASE_MESSAGING_SENDER_ID`
    - `VITE_FIREBASE_APP_ID`
+   - `VITE_FIREBASE_MEASUREMENT_ID`（選用）
+   - `VITE_FIREBASE_APP_CHECK_SITE_KEY`（選用，填入 reCAPTCHA Enterprise Site Key 以啟用 Firebase App Check 防護）
    - 若要純本機運行、關閉雲端登入按鈕連線，可設定 `VITE_FIREBASE_DISABLED=true`
 6. 重新執行 `npm run dev` 或重新部署，點擊標題下方 **設定（齒輪）** 即可登入 Google，並於底部 **旅伴** 分頁複製好友代碼加好友或分享邀請連結！
 
 ---
 
-## 免費部署上網（Vercel / Firebase Hosting）
+## 免費部署上網（GitHub Pages / Vercel / Firebase Hosting）
 
-- **Vercel**：將專案推上 GitHub 後匯入 Vercel（Build command: `npm run build`、Output directory: `dist`），若有用 Firebase 記得在 Environment Variables 補上 `.env` 的 6 個變數。部署後把網域加入 Firebase Auth 的「Authorized domains」即可。
+- **GitHub Pages**：專案的 `.github/workflows/deploy.yml` 已設定從 Repository Secrets 注入上述 `VITE_FIREBASE_*` 變數（包含選用的 `VITE_FIREBASE_APP_CHECK_SITE_KEY`），請至 **Settings → Secrets and variables → Actions** 新增對應 Secrets 後推送至 `main`。
+- **Vercel**：將專案推上 GitHub 後匯入 Vercel（Build command: `npm run build`、Output directory: `dist`），若有用 Firebase 記得在 Environment Variables 補上 `.env` 的變數。部署後把網域加入 Firebase Auth 的「Authorized domains」即可。
 - **Firebase Hosting**：執行 `npm run build` 後部署 `dist/` 目錄。

@@ -9,17 +9,24 @@ import {
 import { auth, googleProvider, isFirebaseConfigured } from '../services/firebase';
 import {
   addFriendToTripCloud,
+  deleteCloudExpense,
+  deleteCloudItineraryItem,
   deleteOrLeaveCloudTrip,
   ensureUserProfile,
   fetchFriendsProfiles,
+  finalizeJoinedMemberIdentity,
   findUserByCodeOrEmail,
   joinTripByInviteCode,
   respondToFriendRequest,
+  saveCloudExpense,
+  saveCloudItineraryItem,
   saveCloudTrip,
   sendFriendRequest,
   subscribeFriendRequests,
   subscribeUserProfile,
   subscribeUserTrips,
+  syncCloudItineraryDayOrders,
+  syncCloudTripSubcollections,
   updateUserLastActiveTrip,
 } from '../services/cloudSync';
 import {
@@ -161,6 +168,11 @@ export function useTripStore(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(null);
+  const [pendingIdentityClaim, setPendingIdentityClaim] = useState<{
+    trip: Trip;
+    virtualMembers: TripMember[];
+  } | null>(null);
+  const [isClaimingIdentity, setIsClaimingIdentity] = useState<boolean>(false);
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -341,7 +353,12 @@ export function useTripStore(
 
     const uid = userProfile.uid;
     const unsubProfile = subscribeUserProfile(uid, (p) => {
-      if (p) setUserProfile(p);
+      if (p) {
+        setUserProfile((prev) => ({
+          ...p,
+          lastActiveTripId: prev?.lastActiveTripId ?? null,
+        }));
+      }
     });
 
     const unsubReqs = subscribeFriendRequests(uid, (reqs) => {
@@ -518,6 +535,7 @@ export function useTripStore(
         oldTripId?: string;
         patch?: Record<string, unknown>;
         overlay?: (t: Trip) => Trip;
+        previousInviteCode?: string;
       }
     ) => {
       const needsBinding = isCloudMode && userProfile && isPureLocalTrip(updatedTrip);
@@ -562,7 +580,9 @@ export function useTripStore(
         setSyncStatus('syncing');
         let hadError = false;
         try {
-          await saveCloudTrip(finalTrip, usePatch);
+          await saveCloudTrip(finalTrip, usePatch, {
+            previousInviteCode: options?.previousInviteCode,
+          });
         } catch (err) {
           hadError = true;
           console.error(err);
@@ -585,7 +605,8 @@ export function useTripStore(
   const mutateActiveTrip = useCallback(
     (
       updater: (trip: Trip) => Trip,
-      buildPatch?: (nextTrip: Trip, prevTrip: Trip) => Record<string, unknown>
+      buildPatch?: (nextTrip: Trip, prevTrip: Trip) => Record<string, unknown>,
+      options?: { previousInviteCode?: string }
     ) => {
       const currentList = tripsRef.current;
       const currentActive =
@@ -603,9 +624,82 @@ export function useTripStore(
         oldTripId: currentActive.id,
         patch,
         overlay: patch ? (t) => ({ ...updater(t), updatedAt }) : undefined,
+        previousInviteCode: options?.previousInviteCode,
       });
     },
     [persistTrip]
+  );
+
+  const runCloudSubcollectionOp = useCallback(
+    async (
+      tripId: string,
+      updatedAt: number,
+      overlay: (t: Trip) => Trip,
+      op: () => Promise<void>
+    ) => {
+      const overlayId = registerOverlay(tripId, updatedAt, overlay);
+      inFlightSavesRef.current += 1;
+      setSyncStatus('syncing');
+      let hadError = false;
+      try {
+        await op();
+      } catch (err) {
+        hadError = true;
+        console.error(err);
+        setSyncStatus('error');
+        onToast('雲端同步失敗，請檢查網路或權限設定', 'error');
+      } finally {
+        clearOverlay(tripId, overlayId);
+        inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+        if (!hadError && inFlightSavesRef.current === 0) {
+          setSyncStatus('synced');
+        }
+      }
+    },
+    [registerOverlay, clearOverlay, onToast]
+  );
+
+  const applyLocalTripMutation = useCallback(
+    (
+      tripId: string,
+      updater: (trip: Trip) => Trip
+    ): { prevTrip: Trip; nextTrip: Trip; updatedAt: number; needsBinding: boolean } | null => {
+      const currentList = tripsRef.current;
+      const currentTrip = currentList.find((t) => t.id === tripId) ?? currentList[0];
+      if (!currentTrip) return null;
+      const updatedAt = nextMonotonicNow();
+      const rawNext: Trip = {
+        ...updater(currentTrip),
+        updatedAt,
+      };
+      const needsBinding = isCloudMode && Boolean(userProfile) && isPureLocalTrip(rawNext);
+      const nextTrip = needsBinding ? bindTripToOwner(rawNext, userProfile!) : rawNext;
+      if (isCloudMode && userProfile && nextTrip.memberUids.includes(userProfile.uid)) {
+        unsyncedCloudIdsRef.current.add(nextTrip.id);
+      }
+      const nextList = currentList.map((item) =>
+        item.id === currentTrip.id || item.id === nextTrip.id ? nextTrip : item
+      );
+      tripsRef.current = nextList;
+      setTrips(nextList);
+
+      if (currentTrip.id !== nextTrip.id) {
+        if (activeTripIdRef.current === currentTrip.id) {
+          activeTripIdRef.current = nextTrip.id;
+          setActiveTripId(nextTrip.id);
+          saveActiveTripId(nextTrip.id);
+        }
+        setLastDayByTrip((prev) => {
+          if (!(currentTrip.id in prev)) return prev;
+          const copy = { ...prev };
+          copy[nextTrip.id] = copy[currentTrip.id];
+          delete copy[currentTrip.id];
+          return copy;
+        });
+      }
+      return { prevTrip: currentTrip, nextTrip, updatedAt, needsBinding };
+    },
+    [isCloudMode, userProfile]
   );
 
   // ---------- 行程切換與管理 ----------
@@ -688,6 +782,13 @@ export function useTripStore(
       const nextEnd = patch.endDate < patch.startDate ? patch.startDate : patch.endDate;
       const delta = currentTrip && patch.shiftDates ? diffDays(currentTrip.startDate, nextStart) : 0;
 
+      const datesChanged = Boolean(
+        currentTrip &&
+          (patch.startDate !== currentTrip.startDate ||
+            nextEnd !== currentTrip.endDate ||
+            Boolean(patch.shiftDates))
+      );
+
       mutateActiveTrip(
         (t) => {
           const targetStart = patch.startDate;
@@ -749,18 +850,24 @@ export function useTripStore(
             expenses: nextExpenses,
           };
         },
-        (next) => ({
-          title: next.title,
-          startDate: next.startDate,
-          endDate: next.endDate,
-          currency: next.currency,
-          exchangeRate: next.exchangeRate,
-          translateLang: next.translateLang,
-          flights: next.flights,
-          lodgings: next.lodgings || [],
-          itinerary: next.itinerary,
-          expenses: next.expenses,
-        })
+        (next) => {
+          if (datesChanged && isCloudMode && userProfile && next.memberUids.includes(userProfile.uid)) {
+            void syncCloudTripSubcollections(next).catch((err) => {
+              console.error(err);
+              onToast('日期變更後的雲端明細同步失敗，請稍後重試', 'error');
+            });
+          }
+          return {
+            title: next.title,
+            startDate: next.startDate,
+            endDate: next.endDate,
+            currency: next.currency,
+            exchangeRate: next.exchangeRate,
+            translateLang: next.translateLang,
+            flights: next.flights,
+            lodgings: next.lodgings || [],
+          };
+        }
       );
 
       if (currentTrip) {
@@ -1111,86 +1218,130 @@ export function useTripStore(
         note: item.note,
       };
 
-      mutateActiveTrip(
-        (t) => {
-          if (!item.id) {
-            const destWithoutDup = (t.itinerary[destDate] || []).filter(
-              (i) => i.id !== resolvedId
-            );
-            const destList = insertItineraryItemByTime(destWithoutDup, resolvedItem);
-            return {
-              ...t,
-              itinerary: {
-                ...t.itinerary,
-                [destDate]: destList,
-              },
-            };
-          }
-
-          if (destDate !== sourceDate) {
-            const nextSource = (t.itinerary[sourceDate] || []).filter(
-              (i) => i.id !== resolvedItem.id
-            );
-            const destWithoutDup = (t.itinerary[destDate] || []).filter(
-              (i) => i.id !== resolvedItem.id
-            );
-            const nextDest = insertItineraryItemByTime(destWithoutDup, resolvedItem);
-            return {
-              ...t,
-              itinerary: {
-                ...t.itinerary,
-                [sourceDate]: nextSource,
-                [destDate]: nextDest,
-              },
-            };
-          }
-
-          const dayList = [...(t.itinerary[sourceDate] || [])];
-          const idx = dayList.findIndex((i) => i.id === resolvedItem.id);
-          if (idx === -1) {
-            return {
-              ...t,
-              itinerary: {
-                ...t.itinerary,
-                [sourceDate]: insertItineraryItemByTime(dayList, resolvedItem),
-              },
-            };
-          }
-          const oldItem = dayList[idx];
-          if (oldItem.time !== resolvedItem.time) {
-            const withoutOld = dayList.filter((i) => i.id !== resolvedItem.id);
-            return {
-              ...t,
-              itinerary: {
-                ...t.itinerary,
-                [sourceDate]: insertItineraryItemByTime(withoutOld, resolvedItem),
-              },
-            };
-          }
-          dayList[idx] = resolvedItem;
+      const updater = (t: Trip): Trip => {
+        if (!item.id) {
+          const destWithoutDup = (t.itinerary[destDate] || []).filter(
+            (i) => i.id !== resolvedId
+          );
+          const destList = insertItineraryItemByTime(destWithoutDup, resolvedItem);
           return {
             ...t,
             itinerary: {
               ...t.itinerary,
-              [sourceDate]: dayList,
+              [destDate]: destList,
             },
           };
-        },
-        (next) =>
-          isMovingDate
-            ? {
-                [`itinerary.${sourceDate}`]: next.itinerary[sourceDate] || [],
-                [`itinerary.${destDate}`]: next.itinerary[destDate] || [],
+        }
+
+        if (destDate !== sourceDate) {
+          const nextSource = (t.itinerary[sourceDate] || []).filter(
+            (i) => i.id !== resolvedItem.id
+          );
+          const destWithoutDup = (t.itinerary[destDate] || []).filter(
+            (i) => i.id !== resolvedItem.id
+          );
+          const nextDest = insertItineraryItemByTime(destWithoutDup, resolvedItem);
+          return {
+            ...t,
+            itinerary: {
+              ...t.itinerary,
+              [sourceDate]: nextSource,
+              [destDate]: nextDest,
+            },
+          };
+        }
+
+        const dayList = [...(t.itinerary[sourceDate] || [])];
+        const idx = dayList.findIndex((i) => i.id === resolvedItem.id);
+        if (idx === -1) {
+          return {
+            ...t,
+            itinerary: {
+              ...t.itinerary,
+              [sourceDate]: insertItineraryItemByTime(dayList, resolvedItem),
+            },
+          };
+        }
+        const oldItem = dayList[idx];
+        if (oldItem.time !== resolvedItem.time) {
+          const withoutOld = dayList.filter((i) => i.id !== resolvedItem.id);
+          return {
+            ...t,
+            itinerary: {
+              ...t.itinerary,
+              [sourceDate]: insertItineraryItemByTime(withoutOld, resolvedItem),
+            },
+          };
+        }
+        dayList[idx] = resolvedItem;
+        return {
+          ...t,
+          itinerary: {
+            ...t.itinerary,
+            [sourceDate]: dayList,
+          },
+        };
+      };
+
+      const applied = applyLocalTripMutation(activeTripIdRef.current, updater);
+      if (applied && isCloudMode && userProfile && applied.nextTrip.memberUids.includes(userProfile.uid)) {
+        const { prevTrip, nextTrip, updatedAt, needsBinding } = applied;
+        if (needsBinding || prevTrip.id !== nextTrip.id) {
+          void persistTrip(nextTrip, { oldTripId: prevTrip.id });
+        } else {
+          const prevDayList = prevTrip.itinerary[sourceDate] || [];
+          const prevIdx = item.id ? prevDayList.findIndex((i) => i.id === resolvedId) : -1;
+          const timeUnchangedEdit =
+            Boolean(item.id) &&
+            !isMovingDate &&
+            prevIdx !== -1 &&
+            prevDayList[prevIdx].time === resolvedItem.time;
+          void runCloudSubcollectionOp(
+            nextTrip.id,
+            updatedAt,
+            (t) => ({ ...updater(t), updatedAt }),
+            async () => {
+              if (timeUnchangedEdit) {
+                await saveCloudItineraryItem(nextTrip.id, destDate, resolvedItem, prevIdx);
+              } else if (isMovingDate) {
+                await Promise.all([
+                  syncCloudItineraryDayOrders(
+                    nextTrip.id,
+                    sourceDate,
+                    nextTrip.itinerary[sourceDate] || []
+                  ),
+                  syncCloudItineraryDayOrders(
+                    nextTrip.id,
+                    destDate,
+                    nextTrip.itinerary[destDate] || []
+                  ),
+                ]);
+              } else {
+                await syncCloudItineraryDayOrders(
+                  nextTrip.id,
+                  destDate,
+                  nextTrip.itinerary[destDate] || []
+                );
               }
-            : { [`itinerary.${destDate}`]: next.itinerary[destDate] || [] }
-      );
+            }
+          );
+        }
+      }
       if (isMovingDate) {
         onToast(`已將「${item.location}」移至 ${formatShortDate(destDate)} △`, 'success');
       } else {
         onToast(item.id ? '行程已儲存' : '已新增行程 △', 'success');
       }
     },
-    [mutateActiveTrip, selectedDate, onToast]
+    [
+      applyLocalTripMutation,
+      isCloudMode,
+      userProfile,
+      persistTrip,
+      runCloudSubcollectionOp,
+      selectedDate,
+      onToast,
+    ]
   );
 
   const sortDayItineraryByTime = useCallback(
@@ -1205,19 +1356,43 @@ export function useTripStore(
         return;
       }
       const sorted = sortItineraryItemsByTime(dayList);
-      mutateActiveTrip(
-        (t) => ({
-          ...t,
-          itinerary: {
-            ...t.itinerary,
-            [targetDate]: sortItineraryItemsByTime(t.itinerary[targetDate] || sorted),
-          },
-        }),
-        (next) => ({ [`itinerary.${targetDate}`]: next.itinerary[targetDate] || [] })
-      );
+      const updater = (t: Trip): Trip => ({
+        ...t,
+        itinerary: {
+          ...t.itinerary,
+          [targetDate]: sortItineraryItemsByTime(t.itinerary[targetDate] || sorted),
+        },
+      });
+      const applied = applyLocalTripMutation(currentTrip.id, updater);
+      if (applied && isCloudMode && userProfile && applied.nextTrip.memberUids.includes(userProfile.uid)) {
+        const { prevTrip, nextTrip, updatedAt, needsBinding } = applied;
+        if (needsBinding || prevTrip.id !== nextTrip.id) {
+          void persistTrip(nextTrip, { oldTripId: prevTrip.id });
+        } else {
+          void runCloudSubcollectionOp(
+            nextTrip.id,
+            updatedAt,
+            (t) => ({ ...updater(t), updatedAt }),
+            () =>
+              syncCloudItineraryDayOrders(
+                nextTrip.id,
+                targetDate,
+                nextTrip.itinerary[targetDate] || []
+              )
+          );
+        }
+      }
       onToast('已依時間排序行程 △', 'success');
     },
-    [mutateActiveTrip, selectedDate, onToast]
+    [
+      applyLocalTripMutation,
+      isCloudMode,
+      userProfile,
+      persistTrip,
+      runCloudSubcollectionOp,
+      selectedDate,
+      onToast,
+    ]
   );
 
   const moveItineraryItemToDate = useCallback(
@@ -1233,76 +1408,104 @@ export function useTripStore(
       if (idx === -1) return;
       const movingItem = sourceList[idx];
 
-      mutateActiveTrip(
-        (t) => {
-          const nextSource = (t.itinerary[sourceDate] || []).filter((i) => i.id !== itemId);
-          const destWithoutDup = (t.itinerary[toDate] || []).filter((i) => i.id !== itemId);
-          const nextDest = insertItineraryItemByTime(destWithoutDup, movingItem);
-          return {
-            ...t,
-            itinerary: {
-              ...t.itinerary,
-              [sourceDate]: nextSource,
-              [toDate]: nextDest,
-            },
-          };
-        },
-        (next) => ({
-          [`itinerary.${sourceDate}`]: next.itinerary[sourceDate] || [],
-          [`itinerary.${toDate}`]: next.itinerary[toDate] || [],
-        })
-      );
+      const updater = (t: Trip): Trip => {
+        const nextSource = (t.itinerary[sourceDate] || []).filter((i) => i.id !== itemId);
+        const destWithoutDup = (t.itinerary[toDate] || []).filter((i) => i.id !== itemId);
+        const nextDest = insertItineraryItemByTime(destWithoutDup, movingItem);
+        return {
+          ...t,
+          itinerary: {
+            ...t.itinerary,
+            [sourceDate]: nextSource,
+            [toDate]: nextDest,
+          },
+        };
+      };
+
+      const applied = applyLocalTripMutation(targetTripId, updater);
+      if (applied && isCloudMode && userProfile && applied.nextTrip.memberUids.includes(userProfile.uid)) {
+        const { prevTrip, nextTrip, updatedAt, needsBinding } = applied;
+        if (needsBinding || prevTrip.id !== nextTrip.id) {
+          void persistTrip(nextTrip, { oldTripId: prevTrip.id });
+        } else {
+          void runCloudSubcollectionOp(
+            nextTrip.id,
+            updatedAt,
+            (t) => ({ ...updater(t), updatedAt }),
+            () =>
+              Promise.all([
+                syncCloudItineraryDayOrders(
+                  nextTrip.id,
+                  sourceDate,
+                  nextTrip.itinerary[sourceDate] || []
+                ),
+                syncCloudItineraryDayOrders(
+                  nextTrip.id,
+                  toDate,
+                  nextTrip.itinerary[toDate] || []
+                ),
+              ]).then(() => {})
+          );
+        }
+      }
 
       onToast(`已移至 ${formatShortDate(toDate)}`, 'info', {
         label: '復原',
         onClick: () => {
-          const target = tripsRef.current.find((t) => t.id === targetTripId);
-          if (!target) return;
-          const nextSource = [...(target.itinerary[sourceDate] || [])];
-          if (!nextSource.some((i) => i.id === movingItem.id)) {
-            nextSource.splice(Math.min(idx, nextSource.length), 0, movingItem);
-          }
-          const nextDest = (target.itinerary[toDate] || []).filter((i) => i.id !== movingItem.id);
-          const updatedAt = nextMonotonicNow();
-          void persistTrip(
-            {
-              ...target,
-              itinerary: {
-                ...target.itinerary,
-                [sourceDate]: nextSource,
-                [toDate]: nextDest,
-              },
-              updatedAt,
-            },
-            {
-              oldTripId: targetTripId,
-              patch: {
-                [`itinerary.${sourceDate}`]: nextSource,
-                [`itinerary.${toDate}`]: nextDest,
-                updatedAt,
-              },
-              overlay: (t) => {
-                const oSource = [...(t.itinerary[sourceDate] || [])];
-                if (!oSource.some((i) => i.id === movingItem.id)) {
-                  oSource.splice(Math.min(idx, oSource.length), 0, movingItem);
-                }
-                const oDest = (t.itinerary[toDate] || []).filter((i) => i.id !== movingItem.id);
-                return {
-                  ...t,
-                  itinerary: {
-                    ...t.itinerary,
-                    [sourceDate]: oSource,
-                    [toDate]: oDest,
-                  },
-                  updatedAt,
-                };
-              },
+          const undoUpdater = (t: Trip): Trip => {
+            const oSource = [...(t.itinerary[sourceDate] || [])];
+            if (!oSource.some((i) => i.id === movingItem.id)) {
+              oSource.splice(Math.min(idx, oSource.length), 0, movingItem);
             }
-          );
+            const oDest = (t.itinerary[toDate] || []).filter((i) => i.id !== movingItem.id);
+            return {
+              ...t,
+              itinerary: {
+                ...t.itinerary,
+                [sourceDate]: oSource,
+                [toDate]: oDest,
+              },
+            };
+          };
+          const undoApplied = applyLocalTripMutation(targetTripId, undoUpdater);
+          if (
+            undoApplied &&
+            isCloudMode &&
+            userProfile &&
+            undoApplied.nextTrip.memberUids.includes(userProfile.uid)
+          ) {
+            const { nextTrip, updatedAt } = undoApplied;
+            void runCloudSubcollectionOp(
+              nextTrip.id,
+              updatedAt,
+              (t) => ({ ...undoUpdater(t), updatedAt }),
+              () =>
+                Promise.all([
+                  syncCloudItineraryDayOrders(
+                    nextTrip.id,
+                    sourceDate,
+                    nextTrip.itinerary[sourceDate] || []
+                  ),
+                  syncCloudItineraryDayOrders(
+                    nextTrip.id,
+                    toDate,
+                    nextTrip.itinerary[toDate] || []
+                  ),
+                ]).then(() => {})
+            );
+          }
         },
       });
     },
-    [mutateActiveTrip, persistTrip, selectedDate, onToast]
+    [
+      applyLocalTripMutation,
+      isCloudMode,
+      userProfile,
+      persistTrip,
+      runCloudSubcollectionOp,
+      selectedDate,
+      onToast,
+    ]
   );
 
   const deleteItineraryItem = useCallback(
@@ -1315,70 +1518,105 @@ export function useTripStore(
       const dayList = currentTrip.itinerary[targetDate] || [];
       const idx = dayList.findIndex((i) => i.id === itemId);
       const removed = idx >= 0 ? dayList[idx] : null;
-      mutateActiveTrip(
-        (t) => ({
-          ...t,
-          itinerary: {
-            ...t.itinerary,
-            [targetDate]: (t.itinerary[targetDate] || []).filter((i) => i.id !== itemId),
-          },
-        }),
-        (next) => ({ [`itinerary.${targetDate}`]: next.itinerary[targetDate] || [] })
-      );
+
+      const updater = (t: Trip): Trip => ({
+        ...t,
+        itinerary: {
+          ...t.itinerary,
+          [targetDate]: (t.itinerary[targetDate] || []).filter((i) => i.id !== itemId),
+        },
+      });
+      const applied = applyLocalTripMutation(targetTripId, updater);
+      if (applied && isCloudMode && userProfile && applied.nextTrip.memberUids.includes(userProfile.uid)) {
+        const { prevTrip, nextTrip, updatedAt, needsBinding } = applied;
+        if (needsBinding || prevTrip.id !== nextTrip.id) {
+          void persistTrip(nextTrip, { oldTripId: prevTrip.id });
+        } else {
+          void runCloudSubcollectionOp(
+            nextTrip.id,
+            updatedAt,
+            (t) => ({ ...updater(t), updatedAt }),
+            () => deleteCloudItineraryItem(nextTrip.id, itemId)
+          );
+        }
+      }
+
       if (removed) {
         onToast('已刪除行程', 'info', {
           label: '復原',
           onClick: () => {
-            const target = tripsRef.current.find((t) => t.id === targetTripId);
-            if (!target) return;
-            const list = [...(target.itinerary[targetDate] || [])];
-            if (list.some((i) => i.id === removed.id)) return;
-            list.splice(Math.min(idx, list.length), 0, removed);
-            const updatedAt = nextMonotonicNow();
-            void persistTrip(
-              {
-                ...target,
-                itinerary: { ...target.itinerary, [targetDate]: list },
+            const undoUpdater = (t: Trip): Trip => {
+              const nextList = [...(t.itinerary[targetDate] || [])];
+              if (nextList.some((i) => i.id === removed.id)) return t;
+              nextList.splice(Math.min(idx, nextList.length), 0, removed);
+              return {
+                ...t,
+                itinerary: { ...t.itinerary, [targetDate]: nextList },
+              };
+            };
+            const undoApplied = applyLocalTripMutation(targetTripId, undoUpdater);
+            if (
+              undoApplied &&
+              isCloudMode &&
+              userProfile &&
+              undoApplied.nextTrip.memberUids.includes(userProfile.uid)
+            ) {
+              const { nextTrip, updatedAt } = undoApplied;
+              void runCloudSubcollectionOp(
+                nextTrip.id,
                 updatedAt,
-              },
-              {
-                oldTripId: targetTripId,
-                patch: { [`itinerary.${targetDate}`]: list, updatedAt },
-                overlay: (t) => {
-                  const nextList = [...(t.itinerary[targetDate] || [])];
-                  if (nextList.some((i) => i.id === removed.id)) return t;
-                  nextList.splice(Math.min(idx, nextList.length), 0, removed);
-                  return {
-                    ...t,
-                    itinerary: { ...t.itinerary, [targetDate]: nextList },
-                    updatedAt,
-                  };
-                },
-              }
-            );
+                (t) => ({ ...undoUpdater(t), updatedAt }),
+                () =>
+                  syncCloudItineraryDayOrders(
+                    nextTrip.id,
+                    targetDate,
+                    nextTrip.itinerary[targetDate] || []
+                  )
+              );
+            }
           },
         });
       } else {
         onToast('已刪除行程', 'info');
       }
     },
-    [mutateActiveTrip, persistTrip, selectedDate, onToast]
+    [
+      applyLocalTripMutation,
+      isCloudMode,
+      userProfile,
+      persistTrip,
+      runCloudSubcollectionOp,
+      selectedDate,
+      onToast,
+    ]
   );
 
   const reorderItinerary = useCallback(
     (newList: ItineraryItem[]) => {
-      mutateActiveTrip(
-        (t) => ({
-          ...t,
-          itinerary: {
-            ...t.itinerary,
-            [selectedDate]: newList,
-          },
-        }),
-        (next) => ({ [`itinerary.${selectedDate}`]: next.itinerary[selectedDate] || [] })
-      );
+      const targetDate = selectedDate;
+      const updater = (t: Trip): Trip => ({
+        ...t,
+        itinerary: {
+          ...t.itinerary,
+          [targetDate]: newList,
+        },
+      });
+      const applied = applyLocalTripMutation(activeTripIdRef.current, updater);
+      if (applied && isCloudMode && userProfile && applied.nextTrip.memberUids.includes(userProfile.uid)) {
+        const { prevTrip, nextTrip, updatedAt, needsBinding } = applied;
+        if (needsBinding || prevTrip.id !== nextTrip.id) {
+          void persistTrip(nextTrip, { oldTripId: prevTrip.id });
+        } else {
+          void runCloudSubcollectionOp(
+            nextTrip.id,
+            updatedAt,
+            (t) => ({ ...updater(t), updatedAt }),
+            () => syncCloudItineraryDayOrders(nextTrip.id, targetDate, newList)
+          );
+        }
+      }
     },
-    [mutateActiveTrip, selectedDate]
+    [applyLocalTripMutation, isCloudMode, userProfile, persistTrip, runCloudSubcollectionOp, selectedDate]
   );
 
   // ---------- 記帳與分帳 ----------
@@ -1387,30 +1625,51 @@ export function useTripStore(
     (expense: Omit<ExpenseRecord, 'id' | 'createdAt'> & { id?: string }) => {
       const resolvedId = expense.id || generateId('exp');
       const createdAt = Date.now();
-      mutateActiveTrip(
-        (t) => {
-          const list = [...(t.expenses || [])];
-          const idx = list.findIndex((e) => e.id === resolvedId);
-          if (idx !== -1) {
-            list[idx] = {
-              ...list[idx],
-              ...expense,
-              id: resolvedId,
-            };
-          } else {
-            list.unshift({
-              ...expense,
-              id: resolvedId,
-              createdAt,
-            });
-          }
-          return { ...t, expenses: list };
-        },
-        (next) => ({ expenses: next.expenses })
-      );
+      let savedRecord: ExpenseRecord | null = null;
+      const updater = (t: Trip): Trip => {
+        const list = [...(t.expenses || [])];
+        const idx = list.findIndex((e) => e.id === resolvedId);
+        if (idx !== -1) {
+          savedRecord = {
+            ...list[idx],
+            ...expense,
+            id: resolvedId,
+          };
+          list[idx] = savedRecord;
+        } else {
+          savedRecord = {
+            ...expense,
+            id: resolvedId,
+            createdAt,
+          };
+          list.unshift(savedRecord);
+        }
+        return { ...t, expenses: list };
+      };
+      const applied = applyLocalTripMutation(activeTripIdRef.current, updater);
+      if (
+        applied &&
+        savedRecord &&
+        isCloudMode &&
+        userProfile &&
+        applied.nextTrip.memberUids.includes(userProfile.uid)
+      ) {
+        const { prevTrip, nextTrip, updatedAt, needsBinding } = applied;
+        const recordToWrite = savedRecord;
+        if (needsBinding || prevTrip.id !== nextTrip.id) {
+          void persistTrip(nextTrip, { oldTripId: prevTrip.id });
+        } else {
+          void runCloudSubcollectionOp(
+            nextTrip.id,
+            updatedAt,
+            (t) => ({ ...updater(t), updatedAt }),
+            () => saveCloudExpense(nextTrip.id, recordToWrite)
+          );
+        }
+      }
       onToast(expense.id ? '支出已更新' : '已記帳一筆', 'success');
     },
-    [mutateActiveTrip, onToast]
+    [applyLocalTripMutation, isCloudMode, userProfile, persistTrip, runCloudSubcollectionOp, onToast]
   );
 
   const deleteExpense = useCallback(
@@ -1422,43 +1681,56 @@ export function useTripStore(
       const list = currentTrip.expenses || [];
       const idx = list.findIndex((e) => e.id === expenseId);
       const removed = idx >= 0 ? list[idx] : null;
-      mutateActiveTrip(
-        (t) => ({
-          ...t,
-          expenses: (t.expenses || []).filter((e) => e.id !== expenseId),
-        }),
-        (next) => ({ expenses: next.expenses })
-      );
+      const updater = (t: Trip): Trip => ({
+        ...t,
+        expenses: (t.expenses || []).filter((e) => e.id !== expenseId),
+      });
+      const applied = applyLocalTripMutation(targetTripId, updater);
+      if (applied && isCloudMode && userProfile && applied.nextTrip.memberUids.includes(userProfile.uid)) {
+        const { prevTrip, nextTrip, updatedAt, needsBinding } = applied;
+        if (needsBinding || prevTrip.id !== nextTrip.id) {
+          void persistTrip(nextTrip, { oldTripId: prevTrip.id });
+        } else {
+          void runCloudSubcollectionOp(
+            nextTrip.id,
+            updatedAt,
+            (t) => ({ ...updater(t), updatedAt }),
+            () => deleteCloudExpense(nextTrip.id, expenseId)
+          );
+        }
+      }
       if (removed) {
         onToast('已刪除紀錄', 'info', {
           label: '復原',
           onClick: () => {
-            const target = tripsRef.current.find((t) => t.id === targetTripId);
-            if (!target) return;
-            const nextList = [...(target.expenses || [])];
-            if (nextList.some((e) => e.id === removed.id)) return;
-            nextList.splice(Math.min(idx, nextList.length), 0, removed);
-            const updatedAt = nextMonotonicNow();
-            void persistTrip(
-              { ...target, expenses: nextList, updatedAt },
-              {
-                oldTripId: targetTripId,
-                patch: { expenses: nextList, updatedAt },
-                overlay: (t) => {
-                  const overlaid = [...(t.expenses || [])];
-                  if (overlaid.some((e) => e.id === removed.id)) return t;
-                  overlaid.splice(Math.min(idx, overlaid.length), 0, removed);
-                  return { ...t, expenses: overlaid, updatedAt };
-                },
-              }
-            );
+            const undoUpdater = (t: Trip): Trip => {
+              const overlaid = [...(t.expenses || [])];
+              if (overlaid.some((e) => e.id === removed.id)) return t;
+              overlaid.splice(Math.min(idx, overlaid.length), 0, removed);
+              return { ...t, expenses: overlaid };
+            };
+            const undoApplied = applyLocalTripMutation(targetTripId, undoUpdater);
+            if (
+              undoApplied &&
+              isCloudMode &&
+              userProfile &&
+              undoApplied.nextTrip.memberUids.includes(userProfile.uid)
+            ) {
+              const { nextTrip, updatedAt } = undoApplied;
+              void runCloudSubcollectionOp(
+                nextTrip.id,
+                updatedAt,
+                (t) => ({ ...undoUpdater(t), updatedAt }),
+                () => saveCloudExpense(nextTrip.id, removed)
+              );
+            }
           },
         });
       } else {
         onToast('已刪除紀錄', 'info');
       }
     },
-    [mutateActiveTrip, persistTrip, onToast]
+    [applyLocalTripMutation, isCloudMode, userProfile, persistTrip, runCloudSubcollectionOp, onToast]
   );
 
   const markTransferSettled = useCallback(
@@ -1496,34 +1768,52 @@ export function useTripStore(
 
       const settleId = generateId('settle');
       const createdAt = Date.now();
-      mutateActiveTrip(
-        (t) => {
-          if ((t.expenses || []).some((e) => e.id === settleId)) return t;
-          return {
-            ...t,
-            expenses: [
-              {
-                id: settleId,
-                date: selectedDate,
-                type: 'settlement',
-                category: '其他',
-                title: `${fromName} 結清給 ${toName}`,
-                amount: settlementAmount,
-                currency: settlementCurrency,
-                paidBy: fromId,
-                splitMode: 'equal',
-                participants: [toId],
-                createdAt,
-              },
-              ...(t.expenses || []),
-            ],
-          };
-        },
-        (next) => ({ expenses: next.expenses })
-      );
+      const settlementRecord: ExpenseRecord = {
+        id: settleId,
+        date: selectedDate,
+        type: 'settlement',
+        category: '其他',
+        title: `${fromName} 結清給 ${toName}`,
+        amount: settlementAmount,
+        currency: settlementCurrency,
+        paidBy: fromId,
+        splitMode: 'equal',
+        participants: [toId],
+        createdAt,
+      };
+      const updater = (t: Trip): Trip => {
+        if ((t.expenses || []).some((e) => e.id === settleId)) return t;
+        return {
+          ...t,
+          expenses: [settlementRecord, ...(t.expenses || [])],
+        };
+      };
+      const applied = applyLocalTripMutation(activeTripIdRef.current, updater);
+      if (applied && isCloudMode && userProfile && applied.nextTrip.memberUids.includes(userProfile.uid)) {
+        const { prevTrip, nextTrip, updatedAt, needsBinding } = applied;
+        if (needsBinding || prevTrip.id !== nextTrip.id) {
+          void persistTrip(nextTrip, { oldTripId: prevTrip.id });
+        } else {
+          void runCloudSubcollectionOp(
+            nextTrip.id,
+            updatedAt,
+            (t) => ({ ...updater(t), updatedAt }),
+            () => saveCloudExpense(nextTrip.id, settlementRecord)
+          );
+        }
+      }
       onToast(`已標記 ${fromName} ➔ ${toName} 結清`, 'success');
     },
-    [activeTrip, mutateActiveTrip, selectedDate, onToast]
+    [
+      activeTrip,
+      applyLocalTripMutation,
+      isCloudMode,
+      userProfile,
+      persistTrip,
+      runCloudSubcollectionOp,
+      selectedDate,
+      onToast,
+    ]
   );
 
   // ---------- 旅伴管理 ----------
@@ -1599,13 +1889,36 @@ export function useTripStore(
         onToast('此旅伴已有分帳紀錄，無法直接移除', 'error');
         return;
       }
+      if (target?.uid) {
+        const oldInviteCode = activeTrip.inviteCode;
+        let nextInviteCode = generateInviteCode();
+        while (nextInviteCode === oldInviteCode) {
+          nextInviteCode = generateInviteCode();
+        }
+        mutateActiveTrip(
+          (t) => ({
+            ...t,
+            members: t.members.filter((m) => m.id !== memberId),
+            memberUids: t.memberUids.filter((u) => u !== target.uid),
+            inviteCode: nextInviteCode,
+          }),
+          (next) => ({
+            members: next.members,
+            memberUids: next.memberUids,
+            inviteCode: next.inviteCode,
+          }),
+          { previousInviteCode: oldInviteCode }
+        );
+        onToast('已移除共編旅伴並自動重設行程邀請碼', 'info');
+        return;
+      }
+
       mutateActiveTrip(
         (t) => ({
           ...t,
           members: t.members.filter((m) => m.id !== memberId),
-          memberUids: target?.uid ? t.memberUids.filter((u) => u !== target.uid) : t.memberUids,
         }),
-        (next) => ({ members: next.members, memberUids: next.memberUids })
+        (next) => ({ members: next.members })
       );
       onToast('已移除旅伴', 'info');
     },
@@ -1836,7 +2149,10 @@ export function useTripStore(
         return null;
       }
       try {
-        const joined = await joinTripByInviteCode(code, userProfile);
+        const result = await joinTripByInviteCode(code, userProfile, {
+          deferMemberUpsertIfVirtual: true,
+        });
+        const joined = result.trip;
         deletedTripIdsRef.current.delete(joined.id);
         unsyncedCloudIdsRef.current.add(joined.id);
         const prev = tripsRef.current;
@@ -1846,7 +2162,16 @@ export function useTripStore(
         setTrips(nextTrips);
         selectTrip(joined.id);
         setPendingJoinCode(null);
-        onToast(`成功加入「${joined.title}」△`, 'success');
+
+        if (result.unclaimedVirtualMembers.length > 0 && !result.alreadyMember) {
+          setPendingIdentityClaim({
+            trip: joined,
+            virtualMembers: result.unclaimedVirtualMembers,
+          });
+          onToast('已加入行程，請選擇你的旅伴身分', 'info');
+        } else {
+          onToast(`成功加入「${joined.title}」△`, 'success');
+        }
         return joined;
       } catch (err) {
         onToast(err instanceof Error ? err.message : '加入行程失敗', 'error');
@@ -1854,6 +2179,43 @@ export function useTripStore(
       }
     },
     [userProfile, selectTrip, onToast]
+  );
+
+  const resolveIdentityClaim = useCallback(
+    async (claimMemberId: string | null) => {
+      if (!pendingIdentityClaim || !userProfile) return;
+      const { trip, virtualMembers } = pendingIdentityClaim;
+      setIsClaimingIdentity(true);
+      try {
+        const finalized = await finalizeJoinedMemberIdentity(
+          trip.id,
+          userProfile,
+          claimMemberId
+        );
+        const prev = tripsRef.current;
+        const exists = prev.some((t) => t.id === finalized.id);
+        const nextTrips = exists
+          ? prev.map((t) => (t.id === finalized.id ? finalized : t))
+          : [finalized, ...prev];
+        tripsRef.current = nextTrips;
+        setTrips(nextTrips);
+        setPendingIdentityClaim(null);
+        if (claimMemberId) {
+          const claimedName =
+            virtualMembers.find((m) => m.id === claimMemberId)?.name ??
+            userProfile.displayName ??
+            '旅伴';
+          onToast(`已認領「${claimedName}」並合併既有分帳 △`, 'success');
+        } else {
+          onToast(`已以新成員身分加入「${finalized.title}」△`, 'success');
+        }
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : '綁定旅伴身分失敗', 'error');
+      } finally {
+        setIsClaimingIdentity(false);
+      }
+    },
+    [pendingIdentityClaim, userProfile, onToast]
   );
 
   return {
@@ -1916,5 +2278,8 @@ export function useTripStore(
     sendFriendRequestByQuery,
     handleFriendRequest,
     joinByInviteCode,
+    pendingIdentityClaim,
+    isClaimingIdentity,
+    resolveIdentityClaim,
   };
 }

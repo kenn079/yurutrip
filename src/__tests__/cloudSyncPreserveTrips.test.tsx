@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Trip, UserProfile } from '../types/trip';
 import { createNewTrip } from '../utils/seedData';
@@ -34,6 +34,15 @@ const fakeCloudState = vi.hoisted(() => {
     },
   };
 });
+
+vi.mock('../services/firebase', () => ({
+  isFirebaseConfigured: true,
+  isAppCheckEnabled: false,
+  app: {},
+  auth: {},
+  db: {},
+  googleProvider: {},
+}));
 
 vi.mock('firebase/auth', async (importOriginal) => {
   const actual = await importOriginal<typeof import('firebase/auth')>();
@@ -76,12 +85,8 @@ vi.mock('../services/cloudSync', () => ({
     if (patch && existing) {
       const next = JSON.parse(JSON.stringify(existing)) as Trip;
       for (const [k, v] of Object.entries(patch)) {
-        if (k.startsWith('itinerary.')) {
-          const dateKey = k.slice('itinerary.'.length);
-          next.itinerary[dateKey] = JSON.parse(JSON.stringify(v));
-        } else {
-          (next as unknown as Record<string, unknown>)[k] = JSON.parse(JSON.stringify(v));
-        }
+        if (k === 'expenses' || k === 'itinerary' || k.startsWith('itinerary.')) continue;
+        (next as unknown as Record<string, unknown>)[k] = JSON.parse(JSON.stringify(v));
       }
       fakeCloudState.docs.set(trip.id, next);
     } else {
@@ -90,8 +95,74 @@ vi.mock('../services/cloudSync', () => ({
     // 模擬真實 Firestore persistentLocalCache 行為：
     // 在網路寫入尚未 resolve 前，立刻先觸發一次本機樂觀 onSnapshot！
     fakeCloudState.emit();
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await new Promise((resolve) => setTimeout(resolve, 10));
   }),
+  saveCloudExpense: vi.fn(async (tripId: string, expense: Trip['expenses'][number]) => {
+    const existing = fakeCloudState.docs.get(tripId);
+    if (existing) {
+      const next = JSON.parse(JSON.stringify(existing)) as Trip;
+      const idx = next.expenses.findIndex((e) => e.id === expense.id);
+      if (idx !== -1) next.expenses[idx] = expense;
+      else next.expenses.unshift(expense);
+      fakeCloudState.docs.set(tripId, next);
+      fakeCloudState.emit();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }),
+  deleteCloudExpense: vi.fn(async (tripId: string, expenseId: string) => {
+    const existing = fakeCloudState.docs.get(tripId);
+    if (existing) {
+      const next = JSON.parse(JSON.stringify(existing)) as Trip;
+      next.expenses = next.expenses.filter((e) => e.id !== expenseId);
+      fakeCloudState.docs.set(tripId, next);
+      fakeCloudState.emit();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }),
+  saveCloudItineraryItem: vi.fn(async (tripId: string, date: string, item: Trip['itinerary'][string][number]) => {
+    const existing = fakeCloudState.docs.get(tripId);
+    if (existing) {
+      const next = JSON.parse(JSON.stringify(existing)) as Trip;
+      const list = [...(next.itinerary[date] || [])];
+      const idx = list.findIndex((i) => i.id === item.id);
+      if (idx !== -1) list[idx] = item;
+      else list.push(item);
+      next.itinerary[date] = list;
+      fakeCloudState.docs.set(tripId, next);
+      fakeCloudState.emit();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }),
+  deleteCloudItineraryItem: vi.fn(async (tripId: string, itemId: string) => {
+    const existing = fakeCloudState.docs.get(tripId);
+    if (existing) {
+      const next = JSON.parse(JSON.stringify(existing)) as Trip;
+      for (const k of Object.keys(next.itinerary)) {
+        next.itinerary[k] = next.itinerary[k].filter((i) => i.id !== itemId);
+      }
+      fakeCloudState.docs.set(tripId, next);
+      fakeCloudState.emit();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }),
+  syncCloudItineraryDayOrders: vi.fn(async (tripId: string, date: string, items: Trip['itinerary'][string]) => {
+    const existing = fakeCloudState.docs.get(tripId);
+    if (existing) {
+      const next = JSON.parse(JSON.stringify(existing)) as Trip;
+      const ids = new Set(items.map((i) => i.id));
+      for (const k of Object.keys(next.itinerary)) {
+        if (k !== date) {
+          next.itinerary[k] = next.itinerary[k].filter((i) => !ids.has(i.id));
+        }
+      }
+      next.itinerary[date] = JSON.parse(JSON.stringify(items));
+      fakeCloudState.docs.set(tripId, next);
+      fakeCloudState.emit();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }),
+  syncCloudTripSubcollections: vi.fn(async () => {}),
+  rotateTripInviteCode: vi.fn(async () => {}),
   deleteOrLeaveCloudTrip: vi.fn(async (trip: Trip) => {
     fakeCloudState.docs.delete(trip.id);
     fakeCloudState.emit();
@@ -101,6 +172,7 @@ vi.mock('../services/cloudSync', () => ({
   sendFriendRequest: vi.fn(),
   respondToFriendRequest: vi.fn(),
   joinTripByInviteCode: vi.fn(),
+  finalizeJoinedMemberIdentity: vi.fn(),
 }));
 
 import App from '../App';
@@ -166,25 +238,29 @@ describe('Creating a new trip preserves all previous trips across local and clou
   });
 
   it('never duplicates newly added itinerary, flight, expense, or companion on optimistic onSnapshot replay', async () => {
+    const flushAsync = (ms = 35) =>
+      act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+      });
     const user = userEvent.setup();
     render(<App />);
 
     // 等候範例行程自動同步上雲端
     expect(await screen.findByRole('heading', { name: '富士山露營小旅行' })).toBeInTheDocument();
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await flushAsync();
 
     // 1. 新增行程「晴空塔夜景」-> 即使 saveCloudTrip 途中觸發樂觀 onSnapshot，也只能出現 1 筆
     await user.click(screen.getByRole('button', { name: '新增行程' }));
     await user.type(screen.getByPlaceholderText('例如：本栖湖'), '晴空塔夜景');
     await user.click(screen.getByRole('button', { name: '新增' }));
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await flushAsync();
     expect(screen.getAllByText('晴空塔夜景')).toHaveLength(1);
 
     // 2. 新增航班「CI100」-> 只能出現 1 筆
     await user.click(screen.getByRole('button', { name: /\+ 卡片/ }));
     await user.type(screen.getByPlaceholderText(/BR132/), 'CI100');
     await user.click(screen.getByRole('button', { name: '儲存' }));
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await flushAsync();
     expect(screen.getAllByText('CI100')).toHaveLength(1);
 
     // 3. 新增旅伴「千明」-> 只能出現 1 筆
@@ -194,7 +270,7 @@ describe('Creating a new trip preserves all previous trips across local and clou
       '千明'
     );
     await user.click(screen.getByRole('button', { name: /加入$/ }));
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await flushAsync();
     expect(screen.getAllByText('千明')).toHaveLength(1);
 
     // 4. 新增支出「露營木材」-> 只能出現 1 筆
@@ -205,7 +281,7 @@ describe('Creating a new trip preserves all previous trips across local and clou
     );
     await user.type(screen.getByPlaceholderText(/金額/), '800');
     await user.click(screen.getByRole('button', { name: '加入紀錄' }));
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await flushAsync();
     expect(screen.getAllByText('露營木材')).toHaveLength(1);
   });
 });

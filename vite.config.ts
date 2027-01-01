@@ -11,7 +11,14 @@ export default defineConfig({
       registerType: 'autoUpdate',
       injectRegister: 'auto',
       manifest: false,
-      includeAssets: ['icon.jpg', 'manifest.webmanifest'],
+      includeAssets: [
+        'icon.jpg',
+        'icon-192.png',
+        'icon-512.png',
+        'icon-maskable-192.png',
+        'icon-maskable-512.png',
+        'manifest.webmanifest',
+      ],
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,svg,woff,woff2,ttf,webmanifest}'],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,

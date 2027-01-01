@@ -46,6 +46,15 @@ const authMockState = vi.hoisted(() => ({
   tripListeners: new Map<string, Set<(trips: Trip[]) => void>>(),
 }));
 
+vi.mock('../services/firebase', () => ({
+  isFirebaseConfigured: true,
+  isAppCheckEnabled: false,
+  app: {},
+  auth: {},
+  db: {},
+  googleProvider: {},
+}));
+
 vi.mock('firebase/auth', async (importOriginal) => {
   const actual = await importOriginal<typeof import('firebase/auth')>();
   return {
